@@ -1,1 +1,9 @@
-{"versionCode":129,"versionName":"1.3.4","url":"https://nawal-proxy.hasanbelal2000.workers.dev/nawal/Nawal-1.3.4.apk","size":71820643,"sha256":"e0c85206b00e605ee57f00866f5ee6f83ca34ec31488329f48a6a2cd0ff54be8"}
+{
+  "versionCode": 130,
+  "versionName": "1.3.4",
+  "url": "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/Nawal-1.3.4.apk",
+  "size": 71820827,
+  "sha256": "ff797d4d13d312897311b008399cf09e4994bec1ec2e2dbb64fe64e3d66e96b8",
+  "version": "1.3.5",
+  "apk": "Nawal-1.3.5.apk"
+}
