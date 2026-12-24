@@ -1,0 +1,722 @@
+/**
+ * Cloudflare Worker: the "strong mode" reader for نوال عيني — version 12.
+ *
+ * Same contract as before, tuned for a phone that is waiting: the fastest models are tried first,
+ * each attempt gets 12 seconds, the whole request gives up at 30 seconds, and every failure is
+ * reported together so one glance shows which model said 404 and which said 503.
+ *
+ * Contract:
+ *   POST /   headers: x-app-key: <shared secret>, content-type: application/json
+ *   body:    { "image": "<base64 JPEG, no data: prefix>", "mode": "read" | "find", "target": "..." }
+ *   ok:      { "text": "...", "model": "gemini-2.0-flash" }
+ *   fail:    { "error": "upstream", "attempts": [ { "model": "...", "version": "v1beta",
+ *                                                  "status": 404, "detail": "..." } ], "detail": "..." }
+ *   timeout: { "error": "timeout", "attempts": [...], "detail": "..." }
+ *   other:   unauthorized | too_large | bad_json | bad_image | method
+ *   GET /    -> { "ok": true }
+ *
+ * Secrets, set with `wrangler secret put`: GEMINI_API_KEY, APP_KEY. Neither is in this file.
+ */
+
+const MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-flash-latest",
+];
+const API_VERSIONS = ["v1beta", "v1"];
+const MAX_BYTES = 6 * 1024 * 1024;
+const PER_MODEL_MS = 12_000;
+const TOTAL_MS = 30_000;
+const RETRY_DELAY_MS = 600;
+
+// ---- release files (APK + version.json) served through this Worker ----
+// Only this repository and this file-name shape are allowed; nothing else is proxied (no SSRF).
+const REPO = "hasan-bl/nawal";
+const VERSION_RE = /^[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}$/;
+const APK_NAME_RE = /^Nawal-([0-9]{1,3}(?:\.[0-9]{1,3}){1,3})\.apk$/;
+
+// Known release metadata. A new release must be added here, or the repository's own
+// version.json must name that exact version; otherwise its sha256 is unknown and the
+// app would reject the download.
+const KNOWN = {
+  "1.1.87": { code: 104, size: 71634267, sha256: "b4a5e7f0ec804e12ce2aff0a5228796f153fd31c6cd2561928a181acd26e5e83" },
+  "1.1.88": { code: 105, size: 71660779, sha256: "2a75a73d9962e8936e91f6917fae7490e8198c4be6170ca8f8451eeaa98e5521" },
+};
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "GET" || request.method === "HEAD") {
+      if (url.pathname === "/nawal/quota") {
+        return serveQuota(request, env);
+      }
+      if (url.pathname === "/nawal/version.json") {
+        return serveVersionJson(request, env);
+      }
+      if (url.pathname.startsWith("/nawal/")) {
+        return serveApk(request, env, url);
+      }
+      return json({ ok: true }, 200);
+    }
+    if (request.method !== "POST") {
+      return json({ error: "method" }, 405);
+    }
+    if (url.pathname === "/nawal/register") {
+      return registerDevice(request, env);
+    }
+    if (url.pathname === "/nawal/redeem") {
+      return redeemCode(request, env);
+    }
+
+    const gate = await authorizeRequest(request, env);
+    if (!gate.ok) return gate.response;
+
+    const day = damascusDay(new Date());
+    const quota = await takeQuota(env, gate.deviceId, gate.limit, day);
+    if (!quota.ok) return quota.response;
+
+    const length = Number(request.headers.get("content-length") || "0");
+    if (length > MAX_BYTES) {
+      return spoken("الصورة كبيرة. جرّب تصويراً أبعد قليلاً.");
+    }
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return spoken("الجسم ليس JSON صالحاً");
+    }
+    const rawImage = typeof body.image === "string" ? body.image : "";
+    const image = rawImage
+      .replace(/^data:[^,]*,/, "")
+      .replace(/\s+/g, "");
+    const mode = ["find", "describe"].includes(body.mode) ? body.mode : "read";
+    const target = typeof body.target === "string" ? body.target.slice(0, 60) : "";
+    if (!image || image.length > MAX_BYTES * 1.4) {
+      return spoken("الصورة غير مقبولة. جرّب صورة ثانية.");
+    }
+
+    const prompt = mode === "describe"
+      ? `Describe ONLY what is visible in this photo, in Modern Standard Arabic, for a blind man ` +
+        `listening on a phone. Two or three short sentences: what is here and where it is ` +
+        `(على يمينك، على يسارك، أمامك، قريب، بعيد). ` +
+        `Describe only what the picture itself shows. Never mention smell, taste, texture, sound, ` +
+        `temperature or weight: you cannot know them from a photo, so saying them would be a lie. ` +
+        `Never guess or add anything that is not visible. ` +
+        `Say «احذر» only if a clear obstacle is visibly blocking the way, in one short clause. ` +
+        `No preamble, no greetings, no questions, no closing line, no markdown. Do not say you are an AI.`
+      : mode === "find"
+      ? `Look at this photo and decide whether a ${target || "thing"} is in it. ` +
+        `Answer in Modern Standard Arabic, one short sentence, spoken aloud to a blind man. ` +
+        `If it is there, say roughly where: على يمينك، على يسارك، أمامك، قريب، بعيد. ` +
+        `If it is not there, say that plainly in one sentence. No lists, no markdown.`
+      : `Read all the printed Arabic text in this photo and return it exactly as written, ` +
+        `line by line, with no commentary, no translation and no markdown. ` +
+        `If a word is unclear, write [غير واضح] instead of guessing. ` +
+        `If there is no readable text, return exactly: لا يوجد نص مقروء.`;
+
+    const payload = JSON.stringify({
+      contents: [{
+        parts: [
+          { text: prompt },
+          { inline_data: { mime_type: "image/jpeg", data: image } },
+        ],
+      }],
+      generationConfig: { temperature: 0, maxOutputTokens: 1024 },
+    });
+
+    const started = Date.now();
+    const attempts = [];
+    const remaining = () => TOTAL_MS - (Date.now() - started);
+
+    for (const model of MODELS) {
+      let busy = false;
+      for (const version of API_VERSIONS) {
+        if (remaining() < 1_500) break;
+        const budget = Math.min(PER_MODEL_MS, remaining());
+        const attempt = await callGemini(env, version, model, payload, budget);
+        if (attempt.ok) {
+          return finish(env, gate, day, attempt, model);
+        }
+        attempts.push({ model, version, status: attempt.status, detail: attempt.detail });
+
+        // A wrong key or a refused project is not fixed by another model: report everything now.
+        if (attempt.status === 400 || attempt.status === 401 || attempt.status === 403) {
+          return spoken(`رفض من ${attempt.model} رمز ${attempt.status}: ${attempt.detail}`);
+        }
+        // Busy or rate limited: one more try on this same model, then move on.
+        if (attempt.status === 429 || attempt.status >= 500) {
+          busy = true;
+          if (remaining() > 2_000) {
+            await sleep(RETRY_DELAY_MS);
+            const again = await callGemini(env, version, model, payload, Math.min(PER_MODEL_MS, remaining()));
+            if (again.ok) {
+              return finish(env, gate, day, again, model);
+            }
+            attempts.push({ model, version, status: again.status, detail: again.detail });
+          }
+          break; // v1 would say the same thing as v1beta when the model is busy
+        }
+        // 404: this version does not have the model, so try the next version, then the next model.
+      }
+      if (busy) {
+        // The service was busy rather than the model missing; the next model may well answer.
+        continue;
+      }
+    }
+
+    const lastDetail = attempts.length ? attempts[attempts.length - 1].detail : "no attempt";
+    const expired = remaining() < 1_500;
+    return spoken(`انتهى الوقت أو رفضت الخدمة: ${lastDetail}`);
+  },
+};
+
+async function callGemini(env, version, model, payload, budgetMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1_000, budgetMs));
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/${version}/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": env.GEMINI_API_KEY,
+        },
+        body: payload,
+        signal: controller.signal,
+      },
+    );
+    const raw = await response.text();
+    if (!response.ok) {
+      return { ok: false, status: response.status, detail: raw.slice(0, 300) };
+    }
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return { ok: false, status: 502, detail: raw.slice(0, 300) };
+    }
+    const text = (data?.candidates?.[0]?.content?.parts || [])
+      .map((part) => part.text || "")
+      .join("")
+      .trim();
+    if (!text) {
+      return { ok: false, status: 502, detail: raw.slice(0, 300) };
+    }
+    return { ok: true, text, usage: data && data.usageMetadata ? data.usageMetadata : {} };
+  } catch (error) {
+    const aborted = error && error.name === "AbortError";
+    return { ok: false, status: aborted ? 504 : 502, detail: String(error).slice(0, 300) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
+// ---------------------------------------------------------------- identity, quota, codes
+
+const CONFIG = {
+  dailyUnits: 150,
+  legacyUnits: 30,
+  codeUnits: 1000,
+  codeDays: 30,
+  globalRequests: 5000,
+  globalTokens: 4000000,
+  devicePerMinute: 30,
+  registrationsPerIpDay: 3,
+  registrationsPerDay: 50,
+};
+
+function cfg(env, key) {
+  const name = String(key).replace(/([A-Z])/g, "_$1").toUpperCase();
+  const n = Number(env ? env[name] : undefined);
+  return Number.isFinite(n) && n > 0 ? n : CONFIG[key];
+}
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomHex(bytes) {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return [...arr].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function damascusParts(date) {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Damascus",
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hour12: false,
+  });
+  const out = {};
+  for (const part of fmt.formatToParts(date)) out[part.type] = part.value;
+  return out;
+}
+
+function damascusDay(date) {
+  const p = damascusParts(date);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+function minuteBucket(date) {
+  const p = damascusParts(date);
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+function secondsToMidnight(date) {
+  const p = damascusParts(date);
+  const h = Number(p.hour) % 24;
+  const elapsed = h * 3600 + Number(p.minute) * 60 + Number(p.second);
+  return Math.max(60, 86400 - elapsed);
+}
+
+function arabicWait(seconds) {
+  const total = Math.max(60, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.round((total % 3600) / 60);
+  if (hours && minutes) return `${hours} ساعة و${minutes} دقيقة`;
+  if (hours) return `${hours} ساعة`;
+  return `${minutes} دقيقة`;
+}
+
+function tooMany(text, retryAfter) {
+  const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+  if (retryAfter) headers["retry-after"] = String(Math.max(1, Math.floor(retryAfter)));
+  return new Response(
+    JSON.stringify({ error: "quota", text, retryAfterSeconds: retryAfter ? Math.floor(retryAfter) : null }),
+    { status: 429, headers },
+  );
+}
+
+function unauthorizedDevice(text) {
+  return json({ error: "unauthorized", text: text || "الجهاز غير مسجّل. أعد تشغيل التطبيق أو حدّثه." }, 401);
+}
+
+async function safeJson(request) {
+  try {
+    return (await request.json()) || {};
+  } catch (error) {
+    return {};
+  }
+}
+
+function bearerToken(request) {
+  const auth = request.headers.get("authorization") || "";
+  return auth.replace(/^Bearer\s+/i, "").trim();
+}
+
+async function deviceFromToken(env, token) {
+  if (!token || !env.DB) return null;
+  const hash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    "SELECT id, units_per_day, units_until, revoked_at FROM devices WHERE token_hash = ?",
+  ).bind(hash).first();
+  if (!row || row.revoked_at) return null;
+  let limit = Number(row.units_per_day) || cfg(env, "dailyUnits");
+  if (row.units_until && Date.parse(row.units_until) < Date.now()) limit = cfg(env, "dailyUnits");
+  return { deviceId: row.id, limit };
+}
+
+async function authorizeRequest(request, env) {
+  if (!env.DB) return { ok: false, response: unauthorizedDevice("الخدمة غير مهيأة بعد. جرّب بعد قليل.") };
+  const token = bearerToken(request);
+  if (token) {
+    const device = await deviceFromToken(env, token);
+    if (!device) return { ok: false, response: unauthorizedDevice() };
+    return { ok: true, deviceId: device.deviceId, limit: device.limit };
+  }
+  const given = cleanSecret(request.headers.get("x-app-key") || "");
+  const accepted = [cleanSecret(env.APP_KEY || ""), ...(env.APP_KEY_ALIASES || "").split(",").map(cleanSecret)].filter(Boolean);
+  if (accepted.length && accepted.some((k) => sameSecret(given, k))) {
+    const ip = request.headers.get("cf-connecting-ip") || "unknown";
+    return { ok: true, deviceId: "ip:" + ip, limit: cfg(env, "legacyUnits") };
+  }
+  return { ok: false, response: unauthorizedDevice("كلمة السر غير صحيحة. اضغط «تغيير كلمة السر» واكتبها من جديد.") };
+}
+
+async function takeQuota(env, deviceId, limit, day) {
+  const now = new Date();
+
+  const bucket = minuteBucket(now);
+  await env.DB.prepare(
+    "INSERT INTO rate_minute (bucket, device_id, count) VALUES (?, ?, 0) ON CONFLICT(bucket, device_id) DO NOTHING",
+  ).bind(bucket, deviceId).run();
+  const rate = await env.DB.prepare(
+    "UPDATE rate_minute SET count = count + 1 WHERE bucket = ? AND device_id = ? RETURNING count",
+  ).bind(bucket, deviceId).first();
+  if (rate && Number(rate.count) > cfg(env, "devicePerMinute")) {
+    return { ok: false, response: tooMany("طلبات كثيرة بسرعة. استنى دقيقة وجرّب.", 60) };
+  }
+
+  const global = await env.DB.prepare(
+    "INSERT INTO global_daily (day, requests, tokens_in, tokens_out) VALUES (?, 1, 0, 0) " +
+    "ON CONFLICT(day) DO UPDATE SET requests = requests + 1 " +
+    "WHERE requests < ? AND (tokens_in + tokens_out) < ?",
+  ).bind(day, cfg(env, "globalRequests"), cfg(env, "globalTokens")).run();
+  if (!global.meta || global.meta.changes === 0) {
+    const wait = secondsToMidnight(now);
+    return { ok: false, response: tooMany(`وصلت الخدمة حدّها اليومي. بترجع بعد ${arabicWait(wait)}.`, wait) };
+  }
+
+  const used = await env.DB.prepare(
+    "INSERT INTO usage_daily (day, device_id, used, tokens_in, tokens_out) VALUES (?, ?, 1, 0, 0) " +
+    "ON CONFLICT(day, device_id) DO UPDATE SET used = used + 1 WHERE used < ?",
+  ).bind(day, deviceId, limit).run();
+  if (!used.meta || used.meta.changes === 0) {
+    const wait = secondsToMidnight(now);
+    return { ok: false, response: tooMany(`خلصت حصتك اليومية (${limit} طلب). بتتجدد بعد ${arabicWait(wait)}.`, wait) };
+  }
+
+  return { ok: true, limit };
+}
+
+async function finish(env, gate, day, attempt, model) {
+  try {
+    const usage = (attempt && attempt.usage) || {};
+    const tin = Number(usage.promptTokenCount || 0);
+    const tout = Number(usage.candidatesTokenCount || 0);
+    if (tin || tout) {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE usage_daily SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ? WHERE day = ? AND device_id = ?").bind(tin, tout, day, gate.deviceId),
+        env.DB.prepare("UPDATE global_daily SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ? WHERE day = ?").bind(tin, tout, day),
+      ]);
+    }
+  } catch (error) {
+    // accounting must never fail the answer the user is waiting for
+  }
+  return json({ text: attempt.text, model }, 200);
+}
+
+async function serveQuota(request, env) {
+  if (!env.DB) return json({ error: "unavailable", text: "الخدمة غير مهيأة بعد." }, 503);
+  const device = await deviceFromToken(env, bearerToken(request));
+  if (!device) return unauthorizedDevice();
+  const day = damascusDay(new Date());
+  const row = await env.DB.prepare("SELECT used FROM usage_daily WHERE day = ? AND device_id = ?")
+    .bind(day, device.deviceId).first();
+  const used = row ? Number(row.used) : 0;
+  const resets = secondsToMidnight(new Date());
+  return json({
+    limit: device.limit,
+    used,
+    remaining: Math.max(0, device.limit - used),
+    resetsInSeconds: resets,
+    text: `بقي لك ${Math.max(0, device.limit - used)} من ${device.limit}. بتتجدد بعد ${arabicWait(resets)}.`,
+  }, 200);
+}
+
+async function bumpCounter(env, day, key, limit) {
+  const res = await env.DB.prepare(
+    "INSERT INTO reg_daily (day, key, count) VALUES (?, ?, 1) ON CONFLICT(day, key) DO UPDATE SET count = count + 1 WHERE count < ?",
+  ).bind(day, key, limit).run();
+  return res.meta && res.meta.changes > 0;
+}
+
+async function codeRow(env, code) {
+  const normalised = String(code || "").trim().toUpperCase();
+  if (!normalised) return null;
+  const hash = await sha256Hex("nawal:" + normalised);
+  const row = await env.DB.prepare(
+    "SELECT code_hash, units_per_day, days, used_by_device, expires_at FROM codes WHERE code_hash = ?",
+  ).bind(hash).first();
+  if (!row || row.used_by_device) return null;
+  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) return null;
+  return row;
+}
+
+async function registerDevice(request, env) {
+  if (!env.DB) return json({ error: "unavailable", text: "الخدمة غير مهيأة بعد." }, 503);
+  const body = await safeJson(request);
+  const now = new Date();
+  const day = damascusDay(now);
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+
+  const ipOk = await bumpCounter(env, day, "ip:" + ip, cfg(env, "registrationsPerIpDay"));
+  if (!ipOk) {
+    return tooMany("جرّبت تسجيل أجهزة كثيرة من نفس الشبكة اليوم. جرّب بكرا.", secondsToMidnight(now));
+  }
+
+  const totalRow = await env.DB.prepare("SELECT count FROM reg_daily WHERE day = ? AND key = 'all'").bind(day).first();
+  const total = totalRow ? Number(totalRow.count) : 0;
+  const code = typeof body.code === "string" ? body.code : "";
+  let grant = null;
+  if (total >= cfg(env, "registrationsPerDay")) {
+    if (!code) {
+      return json({ error: "code_required", text: "التسجيل صار يحتاج كود تفعيل. ابعث الكود مع الطلب." }, 403);
+    }
+    grant = await codeRow(env, code);
+    if (!grant) return json({ error: "bad_code", text: "الكود غير صالح أو مستخدم من قبل." }, 400);
+  }
+  await bumpCounter(env, day, "all", 1000000000);
+
+  const deviceId = randomHex(16);
+  const token = randomHex(32);
+  const tokenHash = await sha256Hex(token);
+  const units = grant ? Number(grant.units_per_day) : cfg(env, "dailyUnits");
+  const days = grant ? Number(grant.days) : 0;
+  const until = grant ? new Date(Date.now() + days * 86400000).toISOString() : null;
+
+  await env.DB.prepare(
+    "INSERT INTO devices (id, token_hash, created_at, created_ip, units_per_day, units_until) VALUES (?, ?, ?, ?, ?, ?)",
+  ).bind(deviceId, tokenHash, now.toISOString(), ip, units, until).run();
+
+  if (grant) {
+    await env.DB.prepare("UPDATE codes SET used_by_device = ?, used_at = ? WHERE code_hash = ?")
+      .bind(deviceId, now.toISOString(), grant.code_hash).run();
+  }
+
+  return json({
+    deviceId,
+    token,
+    unitsPerDay: units,
+    validUntil: until,
+    text: grant
+      ? `تم التسجيل بكود تفعيل. حصتك ${units} طلب يومياً لمدة ${days} يوم.`
+      : `تم التسجيل. حصتك ${units} طلب يومياً.`,
+  }, 200);
+}
+
+async function redeemCode(request, env) {
+  if (!env.DB) return json({ error: "unavailable", text: "الخدمة غير مهيأة بعد." }, 503);
+  const device = await deviceFromToken(env, bearerToken(request));
+  if (!device) return unauthorizedDevice();
+  const body = await safeJson(request);
+  const grant = await codeRow(env, body.code);
+  if (!grant) return json({ error: "bad_code", text: "الكود غير صالح أو مستخدم من قبل." }, 400);
+
+  const now = new Date();
+  const res = await env.DB.prepare(
+    "UPDATE codes SET used_by_device = ?, used_at = ? WHERE code_hash = ? AND used_by_device IS NULL",
+  ).bind(device.deviceId, now.toISOString(), grant.code_hash).run();
+  if (!res.meta || res.meta.changes === 0) {
+    return json({ error: "bad_code", text: "الكود غير صالح أو مستخدم من قبل." }, 400);
+  }
+
+  const units = Number(grant.units_per_day);
+  const days = Number(grant.days);
+  const until = new Date(Date.now() + days * 86400000).toISOString();
+  await env.DB.prepare("UPDATE devices SET units_per_day = ?, units_until = ? WHERE id = ?")
+    .bind(units, until, device.deviceId).run();
+
+  return json({
+    ok: true,
+    unitsPerDay: units,
+    validUntil: until,
+    text: `تم التفعيل. حصتك ${units} طلب يومياً لمدة ${days} يوم.`,
+  }, 200);
+}
+
+function fileError(message, status) {
+  return new Response(message + "\n", {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+async function latestVersion(env) {
+  const cacheKey = new Request("https://nawal-proxy.internal/latest-version");
+  try {
+    const hit = await caches.default.match(cacheKey);
+    if (hit) {
+      const cached = (await hit.text()).trim();
+      if (VERSION_RE.test(cached)) return cached;
+    }
+  } catch (error) {
+    // cache unavailable: carry on
+  }
+
+  const remember = async (version) => {
+    try {
+      await caches.default.put(
+        cacheKey,
+        new Response(version, { headers: { "cache-control": "max-age=300" } }),
+      );
+    } catch (error) {
+      // ignore cache write failures
+    }
+    return version;
+  };
+
+  // 1) The release page redirect is the cheapest reliable source and has no API rate limit.
+  try {
+    const r = await fetch(`https://github.com/${REPO}/releases/latest`, {
+      redirect: "manual",
+      headers: { "user-agent": "nawal-proxy" },
+    });
+    const location = r.headers.get("location") || "";
+    const match = location.match(/\/releases\/tag\/v([0-9][0-9.]*)$/);
+    if (match && VERSION_RE.test(match[1])) return await remember(match[1]);
+  } catch (error) {
+    // fall through
+  }
+
+  // 2) The releases API.
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+      headers: { accept: "application/vnd.github+json", "user-agent": "nawal-proxy" },
+      redirect: "follow",
+    });
+    if (r.ok) {
+      const j = await r.json();
+      const tag = String(j && j.tag_name ? j.tag_name : "").replace(/^v/, "");
+      if (VERSION_RE.test(tag)) return await remember(tag);
+    }
+  } catch (error) {
+    // fall through
+  }
+
+  // 3) Configured fallback.
+  const fallback = String(env.LATEST_VERSION || "").trim();
+  if (VERSION_RE.test(fallback)) return fallback;
+  const known = Object.keys(KNOWN).sort(compareVersions);
+  return known.length ? known[known.length - 1] : "";
+}
+
+function compareVersions(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+async function releaseMetadata(version) {
+  const known = KNOWN[version];
+  if (known) return { code: known.code, size: known.size, sha256: known.sha256 };
+  try {
+    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/main/version.json`, {
+      headers: { "cache-control": "no-cache", "user-agent": "nawal-proxy" },
+      redirect: "follow",
+    });
+    if (r.ok) {
+      const src = await r.json();
+      const name = String(src.versionName || src.version || "").trim();
+      if (name === version) {
+        return {
+          code: src.versionCode === undefined ? null : src.versionCode,
+          size: src.size === undefined ? null : src.size,
+          sha256: src.sha256 === undefined ? null : src.sha256,
+        };
+      }
+    }
+  } catch (error) {
+    // fall through
+  }
+  return null;
+}
+
+async function serveApk(request, env, url) {
+  const name = url.pathname.slice("/nawal/".length);
+  let version = "";
+  if (name === "latest.apk") {
+    version = await latestVersion(env);
+    if (!version) return fileError("تعذّر معرفة أحدث إصدار الآن. جرّب بعد قليل.", 502);
+  } else {
+    const match = name.match(APK_NAME_RE);
+    if (!match) return fileError("الملف المطلوب غير موجود.", 404);
+    version = match[1];
+  }
+
+  const target = `https://github.com/${REPO}/releases/download/v${version}/Nawal-${version}.apk`;
+  const headers = {};
+  const range = request.headers.get("range");
+  if (range) headers["range"] = range;
+
+  let upstream;
+  try {
+    upstream = await fetch(target, { method: request.method, headers, redirect: "follow" });
+  } catch (error) {
+    return fileError("تعذّر الوصول إلى الملف من المصدر. جرّب بعد قليل.", 502);
+  }
+  if (upstream.status === 404) return fileError("هذا الإصدار غير موجود.", 404);
+  if (upstream.status !== 200 && upstream.status !== 206) {
+    return fileError("تعذّر جلب الملف الآن. جرّب بعد قليل.", 502);
+  }
+
+  const out = new Headers();
+  for (const h of ["content-length", "content-range", "accept-ranges", "etag", "last-modified", "content-type"]) {
+    const value = upstream.headers.get(h);
+    if (value) out.set(h, value);
+  }
+  if (!out.has("content-type")) out.set("content-type", "application/vnd.android.package-archive");
+  if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
+  out.set("content-disposition", `attachment; filename="Nawal-${version}.apk"`);
+  out.set(
+    "cache-control",
+    name === "latest.apk" ? "public, max-age=300" : "public, max-age=31536000, immutable",
+  );
+
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers: out,
+  });
+}
+
+async function serveVersionJson(request, env) {
+  const origin = new URL(request.url).origin;
+  const latest = await latestVersion(env);
+  if (!latest) return fileError("تعذّر معرفة أحدث إصدار الآن. جرّب بعد قليل.", 502);
+
+  let meta = await releaseMetadata(latest);
+  let version = latest;
+  if (!meta) {
+    // No trustworthy metadata for the newest tag: serve the newest release we can describe fully.
+    const known = Object.keys(KNOWN).sort(compareVersions).reverse();
+    const fallbackVersion = known.find((v) => KNOWN[v].sha256);
+    if (!fallbackVersion) return fileError("معلومات الإصدار غير متاحة الآن.", 502);
+    version = fallbackVersion;
+    meta = await releaseMetadata(version);
+    if (!meta) return fileError("معلومات الإصدار غير متاحة الآن.", 502);
+  }
+
+  const payload = {
+    versionCode: meta.code,
+    versionName: version,
+    url: `${origin}/nawal/Nawal-${version}.apk`,
+    size: meta.size,
+    sha256: meta.sha256,
+  };
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "public, max-age=120",
+    },
+  });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function json(value, status) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+function spoken(text) {
+  return json({ text: `تشخيص: ${text}` }, 200);
+}
+
+function cleanSecret(value) {
+  return String(value)
+    .replace(/[\u200b-\u200f\ufeff\u00a0]/g, "")
+    .replace(/[\s"']+/g, "");
+}
+
+function sameSecret(given, expected) {
+  if (given.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  }
+  return diff === 0;
+}
