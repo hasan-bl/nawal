@@ -58,6 +58,9 @@ export default {
       if (url.pathname === "/nawal/quota") {
         return serveQuota(request, env);
       }
+      if (url.pathname === "/nawal/reports") {
+        return serveReports(request, env);
+      }
       if (url.pathname === "/nawal/version.json") {
         return serveVersionJson(request, env);
       }
@@ -65,6 +68,9 @@ export default {
         return serveApk(request, env, url);
       }
       return json({ ok: true }, 200);
+    }
+    if (url.pathname === "/nawal/report") {
+      return serveReport(request, env);
     }
     if (request.method !== "POST") {
       return json({ error: "method" }, 405);
@@ -397,6 +403,55 @@ async function finish(env, gate, day, attempt, model) {
     // accounting must never fail the answer the user is waiting for
   }
   return json({ text: attempt.text, model }, 200);
+}
+
+/**
+ * Error reports from the phone: one small row, so a blind user never has to read a log aloud.
+ * Authenticated with the same device token, rate limited per device per day, and bounded in size.
+ */
+async function serveReport(request, env) {
+  if (!env.DB) return json({ error: "unavailable" }, 503);
+  const device = await deviceFromToken(env, bearerToken(request));
+  if (!device) return unauthorizedDevice();
+  let body;
+  try {
+    body = await request.json();
+  } catch (error) {
+    return json({ error: "body" }, 400);
+  }
+  const clip = (value, max) => String(value == null ? "" : value).slice(0, max);
+  const day = damascusDay(new Date());
+  const allowed = await bumpCounter(env, day, "report:" + device.deviceId, 20);
+  if (!allowed) return json({ ok: true, throttled: true }, 200);
+  await env.DB.prepare(
+    "INSERT INTO reports (day, device_id, app_version, model, path, kind, message, raw_excerpt, created_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(
+    day,
+    device.deviceId,
+    clip(body.appVersion, 24),
+    clip(body.model, 32),
+    clip(body.path, 16),
+    clip(body.kind, 32),
+    clip(body.message, 500),
+    clip(body.rawExcerpt, 160),
+    new Date().toISOString(),
+  ).run();
+  return json({ ok: true }, 200);
+}
+
+/** Newest reports, for the developer only: authenticated with APP_KEY, never with a device token. */
+async function serveReports(request, env) {
+  if (!env.DB) return json({ error: "unavailable" }, 503);
+  const key = cleanSecret(bearerToken(request));
+  const accepted = [cleanSecret(env.APP_KEY || ""), ...(env.APP_KEY_ALIASES || "").split(",").map(cleanSecret)].filter(Boolean);
+  if (!key || !accepted.includes(key)) return json({ error: "unauthorized" }, 401);
+  const limit = Math.min(100, Math.max(1, Number(new URL(request.url).searchParams.get("limit") || 30)));
+  const rows = await env.DB.prepare(
+    "SELECT day, device_id, app_version, model, path, kind, message, raw_excerpt, created_at " +
+      "FROM reports ORDER BY created_at DESC LIMIT ?",
+  ).bind(limit).all();
+  return json({ count: rows.results.length, reports: rows.results }, 200);
 }
 
 async function serveQuota(request, env) {
