@@ -41,6 +41,14 @@ const APK_NAME_RE = /^Nawal-([0-9]{1,3}(?:\.[0-9]{1,3}){1,3})\.apk$/;
 const KNOWN = {
   "1.1.87": { code: 104, size: 71634267, sha256: "b4a5e7f0ec804e12ce2aff0a5228796f153fd31c6cd2561928a181acd26e5e83" },
   "1.1.88": { code: 105, size: 71660779, sha256: "2a75a73d9962e8936e91f6917fae7490e8198c4be6170ca8f8451eeaa98e5521" },
+  "1.1.89": { code: 106, size: 71680287, sha256: "16cfc82350c50c1a6fe6af0b5003e20c17b56e54fc0fab56dc1e71854ebb499f" },
+  "1.1.90": { code: 107, size: 71682783, sha256: "0b71baa38d765b6f596d4847d3f64c4e7f48597e333e24ae2834bcfa8a40fed0" },
+  "1.1.93": { code: 110, size: 71694507, sha256: "d0ad39c082abf1b72d073e0b25effd180d1574a232d0b52bb0ec9a32c3fee686" },
+  "1.1.94": { code: 111, size: 71700919, sha256: "0dc57f0fbba6e2f07e64f47fd1795f6d1a418e628b26866d91e192c7ebb74b73" },
+  "1.1.95": { code: 112, size: 71702767, sha256: "8c22f2f69e40861176109fcced5652e72819dc3133e2f6732d9c3bacf34315ba" },
+  "1.1.96": { code: 113, size: 71703379, sha256: "188514182d554b1b9f6e66d64ea5c4960c2ce14bae4a6da150e825beffd54a95" },
+  "1.1.97": { code: 114, size: 71705819, sha256: "0bf1fdb60df13dedff4dc3ea8394472ea024811967954c0c77fb524a69b27b1a" },
+  "1.1.98": { code: 115, size: 71722979, sha256: "3e6ce1c936f84f97b52b9f35f283d56164ebdf2ee6dcd0ed141650eaa5d09fa7" },
 };
 
 export default {
