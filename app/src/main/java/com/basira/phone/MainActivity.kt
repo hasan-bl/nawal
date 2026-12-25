@@ -152,8 +152,17 @@ class MainActivity : ComponentActivity() {
     private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
     private val vision = visionThread.asCoroutineDispatcher()
 
-    /** A line the app shows or speaks for itself: out of the accessibility tree, entirely. */
-    private fun Modifier.silent(): Modifier = clearAndSetSemantics { }
+    /**
+     * Whether the app's own text is hidden from the screen reader.
+     *
+     * Hidden was the default until 2.8.1. He asked for it back off: with the text hidden Jieshuo
+     * had nothing to compare its own speed against, and the comparison is what he is tuning. So it
+     * is a switch now, off by default, and every app text follows it.
+     */
+    private var hideTexts by mutableStateOf(false)
+
+    /** A line the app shows or speaks for itself: out of the accessibility tree when he asks. */
+    private fun Modifier.silent(): Modifier = if (hideTexts) clearAndSetSemantics { } else this
 
     private var pendingDescribe = false
     private var pendingLoop = false
@@ -212,6 +221,9 @@ class MainActivity : ComponentActivity() {
             localOn = Local.enabled(context)
             recognitionOn = Recognition.enabled(context)
             withContext(Dispatchers.IO) { Speak.warm(context) }
+            hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                .getBoolean("a11y_hide_texts", false)
+            Trace.event(context, "a11y: hide=" + (if (hideTexts) "on" else "off") + " silent=" + A11y.silenced.size)
             // An engine he uninstalled leaves its package name behind, and the app is then silent.
             // Check once at startup and fix it instead of waiting for him to notice.
             lifecycleScope.launch {
@@ -829,6 +841,38 @@ class MainActivity : ComponentActivity() {
                     fontSize = 18.sp,
                 )
             }
+            Button(
+                onClick = {
+                    val on = !hideTexts
+                    hideTexts = on
+                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean("a11y_hide_texts", on).apply()
+                    Trace.event(context, "press: hide-texts " + on)
+                    val line = if (on) {
+                        "إخفاء النصوص عن قارئ الشاشة: مفتوح. جيشو لن يقرأ نصوص التطبيق."
+                    } else {
+                        "إخفاء النصوص عن قارئ الشاشة: مقفول. جيشو يقرأ نصوص التطبيق مع الأزرار."
+                    }
+                    status = line
+                    refresh++
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "إخفاء النصوص عن قارئ الشاشة"
+                    stateDescription = if (hideTexts) "مفتوح" else "مقفول"
+                },
+            ) {
+                Text(
+                    "إخفاء النصوص عن قارئ الشاشة: " + (if (hideTexts) "مفتوح" else "مقفول"),
+                    fontSize = 18.sp,
+                )
+            }
+            Text(
+                text = "مقفول: جيشو يقرأ الحالة والوصف مع الأزرار. مفتوح: الأزرار فقط.",
+                color = Color.White,
+                fontSize = 16.sp,
+                modifier = Modifier.silent(),
+            )
             Button(
                 onClick = {
                     Trace.event(context, "press: voice-test")
