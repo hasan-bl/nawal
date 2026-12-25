@@ -329,13 +329,17 @@ async function callGemini(env, version, key, model, payload, budgetMs) {
 // ---------------------------------------------------------------- identity, quota, codes
 
 const CONFIG = {
-  dailyUnits: 150,
+  // One free Gemini project answers about 540 requests a day (500 on 3.5-flash-lite, 20 each on
+  // the two Flash models). The worker's own guard sits just under that so a device gets our Arabic
+  // "quota finished" line instead of Google's 429. A device that needs more gets units_per_day set
+  // on its own row, which is how the owner's phone is set to 250.
+  dailyUnits: 80,
   legacyUnits: 30,
   codeUnits: 1000,
   codeDays: 30,
-  globalRequests: 5000,
+  globalRequests: 520,
   globalTokens: 4000000,
-  devicePerMinute: 30,
+  devicePerMinute: 10,
   registrationsPerIpDay: 3,
   registrationsPerDay: 50,
 };
