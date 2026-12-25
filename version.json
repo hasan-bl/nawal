@@ -1,8 +1,8 @@
 {
-  "versionCode": 143,
-  "versionName": "2.5.3",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.3/Nawal-2.5.3.apk",
-  "size": 55139038,
-  "sha256": "65f24ed1e9d04f19284a020bff83c44993bac4366f30139b5637a0d8f605829e",
-  "notes": "مترجم جوجل وحده، إزالة مارِيان، تنظيف التمهيدات المتراكبة، زر تحديث مع شريط تقدم."
+  "versionCode": 144,
+  "versionName": "2.5.4",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.4/Nawal-2.5.4.apk",
+  "size": 55141354,
+  "sha256": "2112657f74edf43ddf13d16ec22cf0b706260bcda6a82757dc3d2a9b8e3fdd34",
+  "notes": "إصلاح تجهيز المترجم: لا يُشترط أن يكون جاهزاً ليجري تجهيزه، وفشله يُقال مرة."
 }
