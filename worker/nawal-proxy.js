@@ -689,6 +689,11 @@ const MODEL_FILES = {
     size: 6748848,
     sha256: "109bb62e1c598287f5960616c869e15be54785a3c2906903dafe044241d50b61",
   },
+  "SmolVLM2-500M.litertlm": {
+    url: "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
+    size: 363085824,
+    sha256: "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e",
+  },
 };
 
 async function serveModel(request, env, url) {
