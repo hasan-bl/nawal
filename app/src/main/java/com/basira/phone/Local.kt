@@ -116,13 +116,39 @@ object Local {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /** Which backend the loaded engine is actually running on: "gpu", "cpu" or "". */
+    @Volatile
+    var backendUsed: String = ""
+        private set
+
+    /** "auto", "gpu" or "cpu": what he chose, or what the phone managed. */
+    fun backendChoice(context: Context): String =
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("backend", "auto") ?: "auto"
+
+    fun setBackend(context: Context, value: String) =
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit().putString("backend", value).apply()
+
+    /** Drops the loaded engine so the next description reloads it on the chosen backend. */
+    fun reset() {
+        engine?.let { runCatching { it.close() } }
+        engine = null
+        loadedPath = null
+        backendUsed = ""
+    }
+
     /** Loads the engine once. Returns null and records why when it cannot. */
     fun load(context: Context): Engine? {
         val path = file(context).absolutePath
         engine?.let { if (loadedPath == path) return it }
         engine?.let { runCatching { it.close() } }
         engine = null
-        for (backend in listOf(Backend.GPU(), Backend.CPU())) {
+        val order = when (backendChoice(context)) {
+            "cpu" -> listOf(Backend.CPU())
+            "gpu" -> listOf(Backend.GPU())
+            else -> listOf(Backend.GPU(), Backend.CPU())
+        }
+        for (backend in order) {
+            var why = ""
             val built = runCatching {
                 Trace.mark(context, "model: loading on " + backend.name)
                 val created = Engine(
@@ -135,14 +161,18 @@ object Local {
                 )
                 created.initialize()
                 created
-            }.getOrNull()
+            }.getOrElse { failure ->
+                why = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(80)
+                null
+            }
             if (built != null) {
                 engine = built
                 loadedPath = path
-                Trace.mark(context, "model: loaded on " + backend.name)
+                backendUsed = backend.name.lowercase()
+                Trace.event(context, "model: loaded on " + backend.name)
                 return built
             }
-            Trace.mark(context, "model: " + backend.name + " failed")
+            Trace.event(context, "model: " + backend.name + " failed " + why)
         }
         return null
     }

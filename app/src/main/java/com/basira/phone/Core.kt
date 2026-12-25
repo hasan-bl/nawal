@@ -40,11 +40,60 @@ object Trace {
         val line = ((System.currentTimeMillis() - startedAt) / 1000).toString() + "s " + step
         runCatching { appendLocal(context, line) }
         pending.add(line.take(160))
+        startTimer(context)
         runCatching { executor.execute { flush(context) } }
+    }
+
+    /**
+     * A ticker that drains the queue on its own. Without it a line written in the last twenty
+     * seconds of a session sat on the phone until something else happened to trigger a post.
+     */
+    private fun startTimer(context: Context) {
+        if (timerStarted) return
+        synchronized(this) {
+            if (timerStarted) return
+            timerStarted = true
+            timerContext = context.applicationContext
+            runCatching {
+                timer.scheduleWithFixedDelay(
+                    {
+                        val ctx = timerContext
+                        if (ctx != null) runCatching { flushNow(ctx) }
+                    },
+                    20,
+                    20,
+                    java.util.concurrent.TimeUnit.SECONDS,
+                )
+            }
+        }
+    }
+
+    /** Sends everything queued now, ignoring the twenty-second spacing. */
+    fun flushNow(context: Context) {
+        var guard = 0
+        while (guard++ < 40) {
+            val lines = ArrayList<String>()
+            var size = 0
+            while (lines.size < 10) {
+                val next = pending.poll() ?: break
+                if (size + next.length > 3_500) {
+                    pending.add(next)
+                    break
+                }
+                lines.add(next)
+                size += next.length + 3
+            }
+            if (lines.isEmpty()) return
+            lastPostAt = System.currentTimeMillis()
+            post(context, lines.joinToString(" | "))
+        }
     }
 
     private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile private var lastPostAt = 0L
+    private val timer = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var timerStarted = false
+    @Volatile private var timerContext: Context? = null
 
     /** Sends everything queued, joined into one short report, at most once every twenty seconds. */
     private fun flush(context: Context) {

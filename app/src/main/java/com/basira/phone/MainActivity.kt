@@ -223,6 +223,21 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp) }
             Button(
+                onClick = {
+                    val current = Local.backendChoice(context)
+                    val next = when (current) { "auto" -> "gpu"; "gpu" -> "cpu"; else -> "auto" }
+                    Local.setBackend(context, next)
+                    Local.reset()
+                    Trace.event(context, "press: backend " + next)
+                    status = "المعالج: " + when (next) {
+                        "gpu" -> "كرت الرسوميات"
+                        "cpu" -> "المعالج"
+                        else -> "تلقائي"
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("المعالج: " + when (Local.backendChoice(context)) { "gpu" -> "كرت الرسوميات"; "cpu" -> "المعالج"; else -> "تلقائي" }, fontSize = 18.sp) }
+            Button(
                 onClick = { measurePrefill(context) },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("قياس سرعة النموذج", fontSize = 18.sp) }
@@ -444,14 +459,23 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val imageCapture = when {
                 capture != null -> capture!!
-                hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: return@launch
+                hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: run {
+                    status = "تعذّر فتح الكاميرا للقياس"
+                    Trace.event(context, "measure: camera not bound")
+                    Trace.flushNow(context)
+                    return@launch
+                }
                 else -> {
                     status = "أحتاج إذن الكاميرا أولاً"
+                    Trace.event(context, "measure: no camera permission")
+                    Trace.flushNow(context)
                     return@launch
                 }
             }
-            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: run {
-                status = "تعذّر التصوير"
+            val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
+                status = "تعذّر التصوير للقياس"
+                Trace.event(context, "measure: shoot failed " + failure.javaClass.simpleName)
+                Trace.flushNow(context)
                 return@launch
             }
             val raw = withContext(Dispatchers.IO) { file.readBytes() }
@@ -469,6 +493,8 @@ class MainActivity : ComponentActivity() {
             }
             file.delete()
             status = "انتهى القياس. افتح السجل لتراه."
+            Trace.event(context, "measure: done backend=" + Local.backendUsed)
+            Trace.flushNow(context)
         }
     }
 
@@ -1009,6 +1035,7 @@ class MainActivity : ComponentActivity() {
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge +
+                " backend=" + Local.backendUsed +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
                 "\" arabic=\"" + clip(frameArabic) + "\"",
