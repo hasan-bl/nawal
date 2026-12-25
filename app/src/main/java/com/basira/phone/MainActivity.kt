@@ -124,12 +124,21 @@ class MainActivity : ComponentActivity() {
                     Trace.mark(context, "press: local-toggle " + on)
                     Local.setEnabled(context, on)
                     if (on) {
-                        Speak.say(context, "الوصف على الجهاز تجريبي وغير موثوق. شغّلته الآن.")
-                        if (!Local.ready(context)) {
-                            Speak.say(context, "أنزّل النموذج الآن")
-                            lifecycleScope.launch {
+                        Speak.say(context, "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية.")
+                        lifecycleScope.launch {
+                            if (!Local.ready(context)) {
+                                Speak.say(context, "أنزّل النموذج الآن")
                                 val ok = withContext(Dispatchers.IO) { Local.ensure(context) }
                                 Speak.say(context, if (ok) "النموذج جاهز" else "تعذّر تنزيل النموذج")
+                                if (!ok) return@launch
+                            }
+                            if (!Translator.isReady(context)) {
+                                Speak.say(context, "أنزّل المترجم الآن، مئة وسبعة عشر ميغابايت")
+                                val ok = withContext(Dispatchers.IO) { Translator.ensure(context) }
+                                Trace.mark(context, "translator: ensure result=" + ok)
+                                Speak.say(context, if (ok) "المترجم جاهز. الوصف على الجهاز يعمل الآن." else "تعذّر تنزيل المترجم")
+                            } else {
+                                Speak.say(context, "المترجم جاهز")
                             }
                         }
                     } else {
@@ -139,19 +148,32 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) {
                 Text(
-                    if (localOn) "الوصف على الجهاز: تجريبي وغير موثوق — مفتوح"
-                    else "الوصف على الجهاز: تجريبي وغير موثوق — مغلق",
-                    fontSize = 17.sp,
+                    if (localOn) "الوصف على الجهاز بلا إنترنت: مفتوح"
+                    else "الوصف على الجهاز بلا إنترنت: مغلق",
+                    fontSize = 18.sp,
                 )
             }
             Button(
                 onClick = {
                     Trace.mark(context, "press: trace")
-                    status = Trace.tail(context)
-                    Speak.say(context, "آخر الخطوات في السجل")
+                    status = Trace.tail(context) + "\n" + Translator.state(context)
+                    Speak.say(context, if (Translator.isReady(context)) "المترجم جاهز" else "المترجم غير مكتمل")
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("السجل", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.mark(context, "press: translator-redownload")
+                    Speak.say(context, "أعيد تنزيل المترجم")
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) { Translator.reset() }
+                        val ok = withContext(Dispatchers.IO) { Translator.ensure(context, force = true) }
+                        status = Trace.tail(context) + "\n" + Translator.state(context)
+                        Speak.say(context, if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("أعد تنزيل المترجم", fontSize = 18.sp) }
         }
     }
 
@@ -217,12 +239,33 @@ class MainActivity : ComponentActivity() {
     private suspend fun answer(bytes: ByteArray): String {
         var text = ""
         if (Local.enabled(this)) {
-            if (Local.ready(this)) {
+            if (Local.ready(this) && Translator.isReady(this)) {
                 Trace.mark(this, "describe: local path")
-                text = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
-                if (text.isNotBlank()) Trace.mark(this, "local answered chars=" + text.length)
+                val english = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
+                Trace.mark(this, "local: model answered chars=" + english.length)
+                if (english.isNotBlank()) {
+                    val startedAt = System.currentTimeMillis()
+                    Trace.mark(this, "translate: start chars=" + english.length)
+                    val arabic = withContext(Dispatchers.IO) { Translator.translate(this@MainActivity, english) }
+                    Trace.mark(
+                        this@MainActivity,
+                        "translate: done ms=" + (System.currentTimeMillis() - startedAt) +
+                            " ok=" + !arabic.isNullOrBlank() + " chars=" + (arabic?.length ?: 0),
+                    )
+                    if (arabic.isNullOrBlank()) {
+                        // Never speak the English: one honest Arabic sentence instead.
+                        val why = Translator.lastError ?: ""
+                        Trace.mark(this@MainActivity, "translate: failed " + why.take(80))
+                        status = "لم أستطع ترجمة الوصف"
+                        Speak.say(this@MainActivity, "عذراً، لم أستطع ترجمة الوصف إلى العربية. المترجم غير جاهز الآن.")
+                        return ""
+                    }
+                    text = arabic
+                }
             } else {
-                Trace.mark(this, "describe: local on but model missing")
+                Trace.mark(this@MainActivity, "describe: local on but files missing")
+                Speak.say(this@MainActivity, "الوصف على الجهاز يحتاج تنزيل الملفات. افتح السجل وأعد التنزيل.")
+                return ""
             }
         }
         if (text.isBlank()) {

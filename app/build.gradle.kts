@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 134
-        versionName = "2.1.0"
+        versionCode = 135
+        versionName = "2.2.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -80,4 +80,5 @@ dependencies {
 
     // Phase 2: the on-device model, in 1.1.70's exact shape, behind a switch that is off.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 }
