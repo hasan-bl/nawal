@@ -1,8 +1,8 @@
 {
-  "versionCode": 159,
-  "versionName": "2.7.4",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.4/Nawal-2.7.4.apk",
-  "size": 69443390,
-  "sha256": "bc3b4b1232afdaa5de34787707d196a2a7cf138a23b4fc49dc2d1a069fe60620",
-  "notes": "إصلاح كشف الوجوه: كان النسخ إلى مُخرَج الكشف يفشل فلا يُرى أي وجه. الآن كل مُخرَج بمخزنه الصحيح، وسجل يحمل شكل كل مُخرج وأعلى درجة."
+  "versionCode": 160,
+  "versionName": "2.7.5",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.5/Nawal-2.7.5.apk",
+  "size": 69447018,
+  "sha256": "573f341dd7e845b0ea8b51025c91991a32921bf808ba97b41ac06b4a9ca55522",
+  "notes": "وجه واحد أمام الكاميرا لم يعد يُحسب أكثر من وجه. تُطرح الصناديق الواقعة خارج الإطار، والوجه الثاني لا يُعدّ إلا إذا كان بحجم مقارب وبعيداً."
 }
