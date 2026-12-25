@@ -16,6 +16,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -145,6 +146,7 @@ class MainActivity : ComponentActivity() {
     private var warnedFour = false
     private var announcedMilestone = 0
     private var downloadedUpdate: File? = null
+    private var lastMatchScore = -1f
     private var pendingDelete by mutableStateOf("")
     private val faceTracker = Recognition.Tracker()
     private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
@@ -209,6 +211,7 @@ class MainActivity : ComponentActivity() {
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             localOn = Local.enabled(context)
             recognitionOn = Recognition.enabled(context)
+            withContext(Dispatchers.IO) { Speak.warm(context) }
             // An engine he uninstalled leaves its package name behind, and the app is then silent.
             // Check once at startup and fix it instead of waiting for him to notice.
             lifecycleScope.launch {
@@ -888,7 +891,7 @@ class MainActivity : ComponentActivity() {
             ) { Text("أبطأ — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
             Button(
                 onClick = {
-                    val next = (Speak.rate(context) + 0.1f).coerceAtMost(2.0f)
+                    val next = (Speak.rate(context) + 0.1f).coerceAtMost(3.0f)
                     Speak.setRate(context, next)
                     Trace.event(context, "press: rate " + next)
                     val line = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
@@ -896,7 +899,18 @@ class MainActivity : ComponentActivity() {
                     Speak.say(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("أسرع", fontSize = 17.sp) }
+            ) { Text("أسرع — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
+            Button(
+                onClick = {
+                    Speak.setRate(context, 2.2f)
+                    Trace.event(context, "press: rate-match-reader")
+                    val line = "سرعة الكلام ٢٢٠ بالمئة، مثل قارئ الشاشة تقريباً"
+                    status = line
+                    refresh++
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("طابق سرعة جيشو", fontSize = 17.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -1181,13 +1195,18 @@ class MainActivity : ComponentActivity() {
             return ""
         }
         frameChars = answer.length
-        val faceLine = mergeFaces(faceJob)
-        reportFrame()
         status = answer
-        spoken = if (faceLine == null) answer else answer + "\n" + faceLine
-        // The one thing the app speaks by itself: the description. A name follows it, never over it.
+        spoken = answer
+        // Speak the moment the Arabic is ready. The faces are worked out afterwards: the name is
+        // queued behind the description, and waiting for the visual side only delayed his ear.
+        Speak.markDescriptionReady()
         sayDescription(this, answer)
-        if (faceLine != null) Speak.sayNext(this, faceLine)
+        val faceLine = mergeFaces(faceJob)
+        if (faceLine != null) {
+            spoken = answer + "\n" + faceLine
+            Speak.sayNext(this, faceLine)
+        }
+        reportFrame()
         return answer
     }
 
@@ -1440,14 +1459,25 @@ class MainActivity : ComponentActivity() {
         if (frame.faces.isEmpty()) return null
         val people = withContext(Dispatchers.IO) { Recognition.people(this@MainActivity) }
         if (people.isEmpty()) return null
-        val match = Recognition.bestMatch(people, frame.faces[0].embedding)
+        val match = Recognition.bestMatch(
+            people,
+            frame.faces[0].embedding,
+            Recognition.announceThreshold(this),
+            Recognition.maybeThreshold(this),
+        )
         frameConf = match.score
+        lastMatchScore = match.score
         val words = faceTracker.observe(match)
-        if (words != null) frameName = match.person?.name ?: ""
+        if (words != null) {
+            frameName = match.person?.name ?: ""
+            Signal.fire(this, match.sure)
+        }
         Trace.event(
             this,
-            "faces: n=" + frame.faces.size + " sidecar=" + frame.ms + "ms score=" + match.score +
-                " second=" + match.runnerUp + " sure=" + match.sure +
+            "who: score=" + match.score + " best=" + (match.person?.name ?: "none") +
+                " best_template=" + match.template + " second=" + match.runnerUp +
+                " threshold=" + Recognition.announceThreshold(this) +
+                " maybe=" + Recognition.maybeThreshold(this) + " sure=" + match.sure +
                 (if (words == null) "" else " said=" + words),
         )
         return words
@@ -1489,11 +1519,21 @@ class MainActivity : ComponentActivity() {
                 people.isEmpty() -> "أرى " + frame.faces.size + " وجهاً، لكن لا أعرف أحداً بعد. سجّل من تعرفه من شاشة الأشخاص."
                 else -> {
                     val ordered = Vision.byScore(frame.faces)
-                    val match = Recognition.bestMatch(people, ordered[0].embedding)
+                    val match = Recognition.bestMatch(
+                        people,
+                        ordered[0].embedding,
+                        Recognition.announceThreshold(this),
+                        Recognition.maybeThreshold(this),
+                    )
+                    lastMatchScore = match.score
+                    if (match.person != null) Signal.fire(this, match.sure)
                     Trace.event(
                         this,
-                        "who: faces=" + ordered.size + " score=" + match.score + " second=" + match.runnerUp +
-                            " sure=" + match.sure + " area=" + Vision.area(ordered[0]),
+                        "who: score=" + match.score + " best=" + (match.person?.name ?: "none") +
+                            " best_template=" + match.template + " second=" + match.runnerUp +
+                            " threshold=" + Recognition.announceThreshold(this) +
+                            " maybe=" + Recognition.maybeThreshold(this) + " sure=" + match.sure +
+                            " faces=" + ordered.size + " area=" + Vision.area(ordered[0]),
                     )
                     val name = Recognition.announce(match) ?: "لا أعرف هذا الوجه"
                     val other = ordered.getOrNull(1)
@@ -1579,6 +1619,30 @@ class MainActivity : ComponentActivity() {
                 }
                 vectors.add(ordered[0].embedding)
             }
+            // Three pictures that disagree are not three views of one face. Ask for the weakest
+            // one again before saving, and say why.
+            if (vectors.size >= 2) {
+                val weakestPair = Recognition.weakestPair(vectors)
+                if (weakestPair < 0.40f && vectors.size < 4) {
+                    val worst = Recognition.weakest(vectors)
+                    Trace.event(this, "enroll: weak set min=" + weakestPair + " replacing=" + worst)
+                    val line = "الصور مختلفة كثيراً، أعد التصوير بإضاءة ثابتة ومن نفس المسافة."
+                    status = line
+                    spoken = line
+                    Speak.sayTimed(this, line) { }
+                    if (worst in vectors.indices) vectors.removeAt(worst)
+                    delay(1200)
+                    val again = runCatching { shoot(imageCapture) }.getOrNull()
+                    if (again != null) {
+                        val raw2 = withContext(Dispatchers.IO) { again.readBytes() }
+                        again.delete()
+                        val frame2 = runCatching { withContext(vision) { Vision.analyse(this@MainActivity, raw2) } }.getOrNull()
+                        val ordered2 = if (frame2 != null) Vision.byScore(frame2.faces) else emptyList()
+                        if (ordered2.isNotEmpty()) vectors.add(ordered2[0].embedding)
+                        Trace.event(this, "enroll: retook photo, faces=" + ordered2.size)
+                    }
+                }
+            }
             if (vectors.size >= 2) {
                 // His own three photos, compared with each other: this is the number that tells us
                 // whether the thresholds fit his face and his phone, without any guessing.
@@ -1637,6 +1701,55 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("سجّل هذا الشخص", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    val next = (Recognition.announceThreshold(context) - Recognition.STEP).coerceAtLeast(Recognition.MIN_ANNOUNCE)
+                    Recognition.setAnnounceThreshold(context, next)
+                    Recognition.setMaybeThreshold(context, (next - 0.10f).coerceAtLeast(Recognition.MIN_MAYBE))
+                    Trace.event(context, "press: calibrate threshold=" + next)
+                    val line = "أعلى تشابه كان " + (if (lastMatchScore < 0) "غير مقيس بعد" else (lastMatchScore * 100).toInt().toString() + " بالمئة") +
+                        ". صارت عتبة الإعلان " + (next * 100).toInt() + " بالمئة."
+                    status = line
+                    spoken = line
+                    peopleVersion++
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("معايرة: العتبة " + (Recognition.announceThreshold(context) * 100).toInt() + " بالمئة", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val next = when (Recognition.signal(context)) {
+                        "both" -> "tone"
+                        "tone" -> "vibrate"
+                        "vibrate" -> "off"
+                        else -> "both"
+                    }
+                    Recognition.setSignal(context, next)
+                    Trace.event(context, "press: signal " + next)
+                    val line = when (next) {
+                        "both" -> "إشارة التعرف: نغمة واهتزاز"
+                        "tone" -> "إشارة التعرف: نغمة"
+                        "vibrate" -> "إشارة التعرف: اهتزاز"
+                        else -> "إشارة التعرف: موقوفة"
+                    }
+                    status = line
+                    spoken = line
+                    peopleVersion++
+                    Speak.say(context, line)
+                    Signal.fire(context, sure = true)
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) {
+                Text(
+                    "إشارة التعرف: " + when (Recognition.signal(context)) {
+                        "both" -> "نغمة واهتزاز"
+                        "tone" -> "نغمة"
+                        "vibrate" -> "اهتزاز"
+                        else -> "موقوفة"
+                    },
+                    fontSize = 18.sp,
+                )
+            }
             if (people.isEmpty()) {
                 Text(text = "لا أحد مسجَّل بعد.", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             } else {

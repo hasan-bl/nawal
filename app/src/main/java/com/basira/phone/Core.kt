@@ -305,6 +305,30 @@ object Speak {
     @Volatile var speaking = false
         private set
 
+    /** When the Arabic description was ready. The gap to the first sound is what he actually feels. */
+    @Volatile var descriptionReadyAt = 0L
+        private set
+
+    fun markDescriptionReady() {
+        descriptionReadyAt = System.currentTimeMillis()
+    }
+
+    /**
+     * Binds the engine and says nothing at startup, so the first description does not pay for the
+     * engine's cold start. Returns how long that took, in milliseconds.
+     */
+    fun warm(context: Context): Long {
+        val started = System.currentTimeMillis()
+        start(context)
+        val instance = tts ?: return -1
+        runCatching { instance.setSpeechRate(rate(context)) }
+        runCatching { instance.language = Locale("ar") }
+        runCatching { instance.speak(" ", TextToSpeech.QUEUE_FLUSH, null, "nawal-warm") }
+        val spent = System.currentTimeMillis() - started
+        Trace.event(context, "voice: warm at startup ok=" + (tts != null) + " ms=" + spent)
+        return spent
+    }
+
     private val finishedCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Long) -> Unit>()
     private val pendingText = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val queuedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -323,7 +347,7 @@ object Speak {
     fun voice(context: Context): String? = prefs(context).getString(KEY_VOICE, null)
     /** 1.4 by default: he heard 1.0 as too slow and asked for faster, and 1.4 is the setting he
      *  confirmed. The buttons move it in 0.1 steps between 1.0 and 2.0. */
-    fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.4f).coerceIn(1.0f, 2.0f)
+    fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.4f).coerceIn(1.0f, 3.0f)
 
     /**
      * Which stream the description is spoken on.
@@ -383,7 +407,7 @@ object Speak {
     }
 
     fun setRate(context: Context, value: Float) {
-        val clamped = value.coerceIn(1.0f, 2.0f)
+        val clamped = value.coerceIn(1.0f, 3.0f)
         prefs(context).edit().putFloat(KEY_RATE, clamped).apply()
         runCatching { tts?.setSpeechRate(clamped) }
     }
@@ -452,10 +476,12 @@ object Speak {
                             if (utteranceId != null) {
                                 utteranceStart[utteranceId] = System.currentTimeMillis()
                                 val queued = queuedAt.remove(utteranceId)
+                                val ready = descriptionReadyAt
                                 Trace.mark(
                                     context,
                                     "voice: started id=" + utteranceId.takeLast(6) +
-                                        " onStart_ms=" + (if (queued == null) -1 else System.currentTimeMillis() - queued),
+                                        " onStart_ms=" + (if (queued == null) -1 else System.currentTimeMillis() - queued) +
+                                        " speak: from_desc_ms=" + (if (ready <= 0) -1 else System.currentTimeMillis() - ready),
                                 )
                             }
                         }

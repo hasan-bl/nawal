@@ -22,8 +22,16 @@ object Recognition {
     // 0.68, not 0.72: this 192-dim file has never been measured on his phone, and a threshold set
     // for a model nobody measured can mean he is never recognised at all. The final number comes
     // from 5 people x 3 photos plus 100 frames of strangers at a 1% false-accept rate.
-    const val ANNOUNCE = 0.68f
-    const val MAYBE = 0.55f
+    // Defaults, and the numbers are a setting now, not a law: his face scored lower than these on
+    // his own phone, and the only measurement that counts is the one taken there.
+    const val ANNOUNCE = 0.60f
+    const val MAYBE = 0.50f
+    const val MIN_ANNOUNCE = 0.35f
+    const val MIN_MAYBE = 0.25f
+    const val STEP = 0.05f
+    const val KEY_ANNOUNCE = "threshold_announce"
+    const val KEY_MAYBE = "threshold_maybe"
+    const val KEY_SIGNAL = "recognition_signal"
     const val MARGIN_ANNOUNCE = 0.08f
     const val MARGIN_MAYBE = 0.05f
     const val FRAMES_TO_CONFIRM = 2
@@ -39,7 +47,31 @@ object Recognition {
     data class Person(val id: String, val name: String, val embeddings: List<FloatArray>)
 
     /** What the matcher decided about one face in one frame. */
-    data class Match(val person: Person?, val score: Float, val runnerUp: Float, val sure: Boolean)
+    data class Match(val person: Person?, val score: Float, val runnerUp: Float, val sure: Boolean, val template: Int = -1)
+
+    private fun prefs(context: Context) = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+
+    fun announceThreshold(context: Context): Float =
+        prefs(context).getFloat(KEY_ANNOUNCE, ANNOUNCE).coerceIn(MIN_ANNOUNCE, 0.95f)
+
+    fun maybeThreshold(context: Context): Float =
+        prefs(context).getFloat(KEY_MAYBE, MAYBE).coerceIn(MIN_MAYBE, announceThreshold(context))
+
+    fun setAnnounceThreshold(context: Context, value: Float) {
+        val clamped = value.coerceIn(MIN_ANNOUNCE, 0.95f)
+        prefs(context).edit().putFloat(KEY_ANNOUNCE, clamped).apply()
+    }
+
+    fun setMaybeThreshold(context: Context, value: Float) {
+        prefs(context).edit().putFloat(KEY_MAYBE, value.coerceIn(MIN_MAYBE, 0.95f)).apply()
+    }
+
+    /** tone, vibrate, both or off: how he is told a face was recognised without waiting for words. */
+    fun signal(context: Context): String = prefs(context).getString(KEY_SIGNAL, "both") ?: "both"
+
+    fun setSignal(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_SIGNAL, value).apply()
+    }
 
     fun enabled(context: Context): Boolean =
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
@@ -111,31 +143,45 @@ object Recognition {
     }
 
     /** The best match for one face, with the runner-up, because a close second means "not sure". */
-    fun match(context: Context, embedding: FloatArray): Match = bestMatch(people(context), embedding)
+    fun match(context: Context, embedding: FloatArray): Match =
+        bestMatch(people(context), embedding, announceThreshold(context), maybeThreshold(context))
 
     /** The decision itself, separated from storage so it can be tested without a phone. */
-    fun bestMatch(people: List<Person>, embedding: FloatArray): Match {
+    fun bestMatch(
+        people: List<Person>,
+        embedding: FloatArray,
+        announce: Float = ANNOUNCE,
+        maybe: Float = MAYBE,
+    ): Match {
         var best: Person? = null
         var bestScore = -1f
         var second = -1f
+        var bestTemplate = -1
         for (person in people) {
+            // Max over his templates, never an average: three photos taken at different moments are
+            // three different views of the same face, and the closest one is the honest comparison.
             var score = -1f
-            for (stored in person.embeddings) {
+            var template = -1
+            for ((index, stored) in person.embeddings.withIndex()) {
                 val value = cosine(embedding, stored)
-                if (value > score) score = value
+                if (value > score) {
+                    score = value
+                    template = index
+                }
             }
             if (score > bestScore) {
                 second = bestScore
                 bestScore = score
                 best = person
+                bestTemplate = template
             } else if (score > second) {
                 second = score
             }
         }
         val margin = bestScore - second
-        val sure = best != null && bestScore >= ANNOUNCE && margin >= MARGIN_ANNOUNCE
-        val maybe = best != null && bestScore >= MAYBE && margin >= MARGIN_MAYBE
-        return Match(if (sure || maybe) best else null, bestScore, second, sure)
+        val sure = best != null && bestScore >= announce && margin >= MARGIN_ANNOUNCE
+        val unsure = best != null && bestScore >= maybe && margin >= MARGIN_MAYBE
+        return Match(if (sure || unsure) best else null, bestScore, second, sure, bestTemplate)
     }
 
     /**
@@ -172,6 +218,38 @@ object Recognition {
             lastAt = now
             return if (sure) "هذا " + person.name else "أظن هذا " + person.name
         }
+    }
+
+    /**
+     * The weakest of his three photos, by how well it agrees with the other two. Below 0.40 the set
+     * is not three views of one face but three different pictures, and the name will never match.
+     */
+    fun weakest(vectors: List<FloatArray>): Int {
+        if (vectors.size < 2) return -1
+        var worst = 0
+        var worstScore = 2f
+        for (index in vectors.indices) {
+            var sum = 0f
+            for (other in vectors.indices) if (other != index) sum += cosine(vectors[index], vectors[other])
+            val average = sum / (vectors.size - 1)
+            if (average < worstScore) {
+                worstScore = average
+                worst = index
+            }
+        }
+        return worst
+    }
+
+    /** The smallest agreement between any two of his photos. */
+    fun weakestPair(vectors: List<FloatArray>): Float {
+        var smallest = 2f
+        for (first in vectors.indices) {
+            for (second in first + 1 until vectors.size) {
+                val value = cosine(vectors[first], vectors[second])
+                if (value < smallest) smallest = value
+            }
+        }
+        return if (smallest > 1.5f) -1f else smallest
     }
 
     /** The one-line answer to «من أمامي؟», from a single frame, because he asked on purpose. */
@@ -230,5 +308,54 @@ object Recognition {
             list.add(Person(id, name, embeddings))
         }
         return list
+    }
+}
+
+/**
+ * The signal he feels or hears the moment a face is recognised, before the words arrive.
+ *
+ * The tone is played on the accessibility stream, the same one his screen reader uses, so it is not
+ * swallowed by a media volume that happens to be down. Two short notes mean "I think", one means
+ * "I know", and nothing at all means the phone is not sure.
+ */
+object Signal {
+    private var tones: android.media.ToneGenerator? = null
+
+    fun fire(context: Context, sure: Boolean) {
+        val mode = Recognition.signal(context)
+        if (mode == "off") return
+        if (mode == "tone" || mode == "both") tone(sure)
+        if (mode == "vibrate" || mode == "both") vibrate(context, sure)
+        Trace.mark(context, "signal: " + mode + " sure=" + sure)
+    }
+
+    private fun tone(sure: Boolean) {
+        runCatching {
+            val generator = tones ?: android.media.ToneGenerator(
+                android.media.AudioManager.STREAM_ACCESSIBILITY,
+                80,
+            ).also { tones = it }
+            generator.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
+            if (!sure) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { runCatching { generator.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120) } },
+                    220,
+                )
+            }
+        }
+    }
+
+    private fun vibrate(context: Context, sure: Boolean) {
+        runCatching {
+            val manager = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator ?: return
+            if (!manager.hasVibrator()) return
+            val pattern = if (sure) longArrayOf(0, 120) else longArrayOf(0, 60, 120, 60)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                manager.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                manager.vibrate(pattern, -1)
+            }
+        }
     }
 }
