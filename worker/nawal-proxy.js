@@ -845,7 +845,7 @@ async function serveTts(request, env) {
             "x-tts-voice": voice,
             "x-tts-ms": String(ms),
             "x-tts-chars": String(text.length),
-            "x-tts-usage": String(attempt.usage || "").slice(0, 200),
+            "x-tts-usage": JSON.stringify(attempt.usage || {}).slice(0, 200),
           },
         });
       }
@@ -880,7 +880,7 @@ async function serveTts(request, env) {
               "x-tts-voice": voice,
               "x-tts-ms": String(ms),
               "x-tts-chars": String(text.length),
-              "x-tts-usage": String(again.usage || "").slice(0, 200),
+              "x-tts-usage": JSON.stringify(again.usage || {}).slice(0, 200),
             },
           });
         }
