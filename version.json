@@ -1,8 +1,8 @@
 {
-  "versionCode": 145,
-  "versionName": "2.5.5",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.5/Nawal-2.5.5.apk",
-  "size": 55150974,
-  "sha256": "6d3062010f631ce2caec2576dfd031de3aedb906d93bcd9df23276fa972187c9",
-  "notes": "تمهيدات مقطوعة تُزال، 34 رمزاً، أدنى مدة 6 ثوانٍ، دقة 256 و320 وقياس سرعة."
+  "versionCode": 146,
+  "versionName": "2.5.6",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.6/Nawal-2.5.6.apk",
+  "size": 55155598,
+  "sha256": "e1d8d8d8a6af0f11ceb3bd4e140f2c145e3f23db3348879970318fe072e7542a",
+  "notes": "السجل يُرسل نفسه كل عشرين ثانية، اختيار المعالج مع تسجيل ما عمل، والقياس لا يخرج صامتاً."
 }
