@@ -345,9 +345,28 @@ object Speak {
 
     fun engine(context: Context): String? = prefs(context).getString(KEY_ENGINE, null)
     fun voice(context: Context): String? = prefs(context).getString(KEY_VOICE, null)
+    private const val KEY_CEILING = "rate_ceiling"
+    private const val KEY_PROBE_KEY = "rate_probe_key"
+    private const val KEY_FOLLOWED = "rate_followed"
+
+    /**
+     * The fastest this phone's engine will really speak, measured once and kept.
+     *
+     * TextToSpeech has no public way to ask an engine for its maximum: setSpeechRate takes any
+     * float, and each engine clamps it somewhere private. Above the clamp the rate silently stops
+     * changing, so the ceiling is read from the audio instead of assumed.
+     */
+    fun ceiling(context: Context): Float =
+        prefs(context).getFloat(KEY_CEILING, Rate.DEFAULT).coerceIn(1.0f, Rate.HARD_MAX)
+
     /** 1.4 by default: he heard 1.0 as too slow and asked for faster, and 1.4 is the setting he
-     *  confirmed. The buttons move it in 0.1 steps between 1.0 and 2.0. */
-    fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.4f).coerceIn(1.0f, 3.0f)
+     *  confirmed. The buttons move it in 0.1 steps from 1.0 up to the measured ceiling. */
+    fun rate(context: Context): Float =
+        prefs(context).getFloat(KEY_RATE, 1.4f).coerceIn(1.0f, ceiling(context))
+
+    /** The delay from "the text was ready" to the engine's own first sound, in milliseconds. */
+    @Volatile var lastFirstMs = -1L
+        private set
 
     /**
      * Which stream the description is spoken on.
@@ -407,9 +426,126 @@ object Speak {
     }
 
     fun setRate(context: Context, value: Float) {
-        val clamped = value.coerceIn(1.0f, 3.0f)
+        val clamped = value.coerceIn(1.0f, ceiling(context))
         prefs(context).edit().putFloat(KEY_RATE, clamped).apply()
         runCatching { tts?.setSpeechRate(clamped) }
+        Trace.mark(context, "rate: applied=" + clamped + " ceiling=" + ceiling(context))
+    }
+
+    /**
+     * Keeps the engine warm while the model is thinking, so the first word is not the engine's own
+     * cold start. A silent space, added behind whatever is playing, never cuts a sentence.
+     */
+    fun preWarm(context: Context) {
+        runCatching {
+            if (tts == null) start(context)
+            tts?.speak(" ", TextToSpeech.QUEUE_ADD, null, "nawal-pre-" + System.currentTimeMillis())
+        }
+    }
+
+    @Volatile private var probing = false
+
+    /**
+     * Measures the engine's real maximum rate once per engine and voice, in the background.
+     *
+     * The probe binds its own engine instance, so it can never cut a description he is hearing,
+     * and it gives up the moment a sentence starts. When it finishes, his saved rate follows the
+     * measured ceiling once: he asked for the fastest the phone can do.
+     */
+    fun probeRate(context: Context) {
+        val app = context.applicationContext
+        if (probing) return
+        val key = (engine(app) ?: "default") + "|" + (voice(app) ?: "default") + "|" + android.os.Build.VERSION.SDK_INT
+        if (prefs(app).getString(KEY_PROBE_KEY, null) == key) return
+        probing = true
+        val thread = Thread({
+            var probeEngine: TextToSpeech? = null
+            try {
+                val ready = java.util.concurrent.CountDownLatch(1)
+                probeEngine = TextToSpeech(app, { ready.countDown() }, engine(app))
+                if (!ready.await(6, java.util.concurrent.TimeUnit.SECONDS)) {
+                    Trace.event(app, "rate: probe engine did not start")
+                    return@Thread
+                }
+                val steps = ArrayList<Rate.Step>()
+                for (rate in Rate.LADDER) {
+                    val ms = measure(app, probeEngine, rate)
+                    steps.add(Rate.Step(rate, ms))
+                    if (ms <= 0) break
+                    if (speaking) {
+                        Trace.event(app, "rate: probe stopped, a sentence started")
+                        break
+                    }
+                }
+                if (steps.count { it.ms > 0 } < 2) {
+                    Trace.event(app, "rate: probe gave up steps=" + steps.joinToString(" "))
+                    return@Thread
+                }
+                val measured = Rate.decide(steps)
+                prefs(app).edit().putFloat(KEY_CEILING, measured).putString(KEY_PROBE_KEY, key).apply()
+                Trace.event(
+                    app,
+                    "rate: probe " + steps.joinToString(" ") + " -> ceiling=" + measured +
+                        " engine=" + (engine(app) ?: "default") + " voice=" + (voice(app) ?: "default"),
+                )
+                if (!prefs(app).getBoolean(KEY_FOLLOWED, false)) {
+                    prefs(app).edit().putBoolean(KEY_FOLLOWED, true).apply()
+                    val now = rate(app)
+                    if (measured > now) {
+                        prefs(app).edit().putFloat(KEY_RATE, measured).apply()
+                        runCatching { tts?.setSpeechRate(measured) }
+                        Trace.event(app, "rate: followed ceiling from=" + now + " to=" + measured)
+                    }
+                }
+            } catch (t: Throwable) {
+                Trace.event(app, "rate: probe failed " + t.javaClass.simpleName)
+            } finally {
+                runCatching { probeEngine?.shutdown() }
+                probing = false
+            }
+        }, "basira-rate")
+        thread.isDaemon = true
+        thread.start()
+    }
+
+    /** How long the engine takes to say one fixed sentence at [rate], or 0 when it refuses. */
+    private fun measure(context: Context, probeEngine: TextToSpeech?, rate: Float): Long {
+        val engine = probeEngine ?: return 0
+        val tag = (rate * 10).toInt()
+        val file = File(context.cacheDir, "rate-probe-" + tag + ".wav")
+        val done = java.util.concurrent.CountDownLatch(1)
+        val id = "nawal-probe-" + tag
+        runCatching {
+            engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) = Unit
+                override fun onDone(utteranceId: String?) {
+                    done.countDown()
+                }
+
+                @Deprecated("older API")
+                override fun onError(utteranceId: String?) {
+                    done.countDown()
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    done.countDown()
+                }
+            })
+            engine.setSpeechRate(rate)
+        }
+        val queued = runCatching { engine.synthesizeToFile(Rate.PROBE_TEXT, android.os.Bundle(), file, id) }
+            .getOrDefault(TextToSpeech.ERROR)
+        if (queued != TextToSpeech.SUCCESS) {
+            file.delete()
+            return 0
+        }
+        val finished = done.await(6, java.util.concurrent.TimeUnit.SECONDS)
+        val bytes = if (finished && file.isFile) runCatching { file.readBytes() }.getOrDefault(ByteArray(0)) else ByteArray(0)
+        file.delete()
+        val wav = Voice.Wav.parse(bytes) ?: return 0
+        if (wav.samples.isEmpty() || wav.sampleRate <= 0 || wav.channels <= 0) return 0
+        val frames = wav.samples.size / wav.channels
+        return frames * 1000L / wav.sampleRate
     }
 
     fun shutdown() {
@@ -477,11 +613,14 @@ object Speak {
                                 utteranceStart[utteranceId] = System.currentTimeMillis()
                                 val queued = queuedAt.remove(utteranceId)
                                 val ready = descriptionReadyAt
+                                val first = if (queued == null) -1L else System.currentTimeMillis() - queued
+                                if (first >= 0) lastFirstMs = first
                                 Trace.mark(
                                     context,
                                     "voice: started id=" + utteranceId.takeLast(6) +
-                                        " onStart_ms=" + (if (queued == null) -1 else System.currentTimeMillis() - queued) +
-                                        " speak: from_desc_ms=" + (if (ready <= 0) -1 else System.currentTimeMillis() - ready),
+                                        " onStart_ms=" + first +
+                                        " speak: from_desc_ms=" + (if (ready <= 0) -1 else System.currentTimeMillis() - ready) +
+                                        " rate=" + rate(context) + " ceiling=" + ceiling(context),
                                 )
                             }
                         }
@@ -489,6 +628,16 @@ object Speak {
                             speaking = false
                             val callback = utteranceId?.let { finishedCallbacks.remove(it) }
                             val began = utteranceId?.let { utteranceStart.remove(it) }
+                            if (utteranceId != null && began != null) {
+                                val ms = System.currentTimeMillis() - began
+                                val chars = pendingText.remove(utteranceId)?.length ?: -1
+                                Trace.mark(
+                                    context,
+                                    "speak: sentence ms=" + ms + " chars=" + chars +
+                                        " cps=" + (if (ms > 0 && chars > 0) chars * 1000L / ms else -1) +
+                                        " rate=" + rate(context),
+                                )
+                            }
                             if (callback != null && began != null) callback(System.currentTimeMillis() - began)
                         }
                         @Deprecated("older API")
@@ -628,6 +777,7 @@ object Speak {
         if (text.isBlank()) return
         runCatching {
             if (tts == null) start(context)
+            runCatching { tts?.setSpeechRate(rate(context)) }
             if (!languageSet) {
                 runCatching { tts?.language = Locale("ar") }
                 languageSet = true

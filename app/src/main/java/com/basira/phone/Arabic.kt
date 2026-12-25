@@ -330,6 +330,23 @@ object Arabic {
         return ""
     }
 
+    /**
+     * Where the last finished sentence ends in [text], counting from [from], or [from] when none
+     * has finished yet. A full stop only counts once the next word has started, so a number or an
+     * abbreviation in the middle of a word never cuts the sentence in two.
+     */
+    fun sentenceEnd(text: String, from: Int): Int {
+        if (from >= text.length) return from
+        var end = from
+        for (index in from until text.length) {
+            val c = text[index]
+            if (c != '.' && c != '!' && c != '?' && c != '\u061F') continue
+            val next = text.getOrNull(index + 1) ?: continue
+            if (next == ' ' || next == '\n' || next == '\u00A0') end = index + 1
+        }
+        return end
+    }
+
     /** The first complete sentence, for short descriptions of a multi-sentence answer. */
     fun firstSentence(text: String): String {
         val trimmed = text.trim()

@@ -130,6 +130,8 @@ class MainActivity : ComponentActivity() {
     private var frameEnglish = ""
     private var frameArabic = ""
     private var ttsUsed = ""
+    /** How many sentences of the current description were already spoken while the model wrote. */
+    private var streamedSpeech = 0
     private var spoken by mutableStateOf("")
     private var rateWarned = false
     private var loop: Job? = null
@@ -222,6 +224,12 @@ class MainActivity : ComponentActivity() {
             localOn = Local.enabled(context)
             recognitionOn = Recognition.enabled(context)
             withContext(Dispatchers.IO) { Speak.warm(context) }
+            // The engine's real maximum rate is measured once, in the background: the probe binds
+            // its own engine instance, so it can never cut a sentence he is hearing.
+            lifecycleScope.launch {
+                delay(6000)
+                withContext(Dispatchers.IO) { Speak.probeRate(context) }
+            }
             hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getBoolean("a11y_hide_texts", false)
             Trace.event(context, "a11y: hide=" + (if (hideTexts) "on" else "off") + " silent=" + A11y.silenced.size)
@@ -936,7 +944,7 @@ class MainActivity : ComponentActivity() {
             ) { Text("أبطأ — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
             Button(
                 onClick = {
-                    val next = (Speak.rate(context) + 0.1f).coerceAtMost(3.0f)
+                    val next = (Speak.rate(context) + 0.1f).coerceAtMost(Speak.ceiling(context))
                     Speak.setRate(context, next)
                     Trace.event(context, "press: rate " + next)
                     val line = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
@@ -956,6 +964,18 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("طابق سرعة جيشو", fontSize = 17.sp) }
+            Button(
+                onClick = {
+                    Speak.setRate(context, Speak.ceiling(context))
+                    Trace.event(context, "press: rate-ceiling")
+                    val line = "أقصى سرعة يقبلها محرك الصوت على هذا الهاتف " +
+                        (Speak.ceiling(context) * 100).toInt() + " بالمئة"
+                    status = line
+                    refresh++
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("أقصى سرعة — " + (Speak.ceiling(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -1184,6 +1204,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         status = "ألتقط الصورة"
+        // The engine gets warm while the camera and the model work, so the first word is not the
+        // engine's own cold start.
+        Speak.preWarm(this)
         val captureStartedAt = System.currentTimeMillis()
         val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
             // A cancelled coroutine is a normal stop (he pressed stop), not a failed frame.
@@ -1244,8 +1267,12 @@ class MainActivity : ComponentActivity() {
         spoken = answer
         // Speak the moment the Arabic is ready. The faces are worked out afterwards: the name is
         // queued behind the description, and waiting for the visual side only delayed his ear.
-        Speak.markDescriptionReady()
-        sayDescription(this, answer)
+        if (streamedSpeech > 0) {
+            Trace.mark(this, "speak: streamed pieces=" + streamedSpeech + " chars=" + answer.length)
+        } else {
+            Speak.markDescriptionReady()
+            sayDescription(this, answer)
+        }
         val faceLine = mergeFaces(faceJob)
         if (faceLine != null) {
             spoken = answer + "\n" + faceLine
@@ -1256,6 +1283,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun answer(bytes: ByteArray): String {
+        streamedSpeech = 0
         var text = ""
         if (Local.enabled(this)) {
             // Never gate the work that makes the translator ready on it being ready already.
@@ -1282,7 +1310,16 @@ class MainActivity : ComponentActivity() {
             if (true) {
                 Trace.mark(this, "describe: local path")
                 val modelStartedAt = System.currentTimeMillis()
-                var rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
+                var rawEnglish = withContext(Dispatchers.IO) {
+                    Local.describe(this@MainActivity, bytes) { piece, _ ->
+                        // The first finished sentence goes to his ear while the model is still
+                        // writing the rest. Short mode is one sentence, so it stops there.
+                        if (streamedSpeech > 0 && !Local.detailed(this@MainActivity)) return@describe
+                        if (speakPiece(this@MainActivity, piece, first = streamedSpeech == 0)) {
+                            streamedSpeech++
+                        }
+                    }
+                }
                 var modelMs = System.currentTimeMillis() - modelStartedAt
                 // The model sometimes answers with our own instruction. That is a failed frame;
                 // it gets one retry with a shorter question, then the honest line instead.
@@ -1378,6 +1415,43 @@ class MainActivity : ComponentActivity() {
         return finalText
     }
 
+    /**
+     * One sentence of the description, translated and spoken the moment the model finishes it.
+     *
+     * The same gates the whole description passes are applied here sentence by sentence, so a
+     * fragment that is not worth hearing is dropped before it reaches his ear, and nothing English
+     * ever does. Returns true only when the sentence was actually handed to the voice.
+     */
+    private suspend fun speakPiece(context: android.content.Context, piece: String, first: Boolean): Boolean {
+        val cleaned = Arabic.cleanEnglish(Arabic.stripNoise(piece))
+        val english = Arabic.trimIncomplete(if (Local.detailed(context)) cleaned else Arabic.firstSentence(cleaned))
+        if (!Arabic.usable(english)) {
+            Trace.mark(context, "speak: piece dropped unusable chars=" + piece.length)
+            return false
+        }
+        if (Arabic.echoesInstruction(english)) {
+            Trace.mark(context, "speak: piece dropped echo")
+            return false
+        }
+        val arabic = Translation.translate(context, english) ?: return false
+        if (!Arabic.sane(arabic)) {
+            Trace.mark(context, "speak: piece dropped translation")
+            return false
+        }
+        val text = Arabic.cleanArabic(Arabic.arabize(arabic))
+        if (!Arabic.speaksArabic(text)) return false
+        if (first) {
+            Speak.markDescriptionReady()
+            Speak.sayTimed(context, text) { ms ->
+                Trace.mark(context, "speak: piece ms=" + ms + " chars=" + text.length + " first=true")
+            }
+        } else {
+            Speak.sayNext(context, text)
+            Trace.mark(context, "speak: piece queued chars=" + text.length + " first=false")
+        }
+        return true
+    }
+
     /** Speaks the description with the neural voice when it is ready, and never with silence. */
     private suspend fun sayDescription(context: android.content.Context, text: String) {
         ttsUsed = "android"
@@ -1385,7 +1459,14 @@ class MainActivity : ComponentActivity() {
             // Say it on screen: the description itself is the only thing the app speaks.
             status = "مستوى الصوت منخفض. ارفع الصوت."
         }
-        Speak.sayTimed(context, text) { ms -> Trace.mark(context, "speak: ms=" + ms + " chars=" + text.length) }
+        Speak.sayTimed(context, text) { ms ->
+            Trace.mark(
+                context,
+                "speak: description chars=" + text.length + " speech_ms=" + ms +
+                    " first_ms=" + Speak.lastFirstMs + " rate=" + Speak.rate(context) +
+                    " ceiling=" + Speak.ceiling(context),
+            )
+        }
     }
 
     /** Removes the on-device voice files of 2.6.2-2.6.4: the app speaks with the phone's voice now. */

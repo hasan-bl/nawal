@@ -261,8 +261,19 @@ object Local {
         return null
     }
 
-    /** One description. Runs on the calling thread, so callers use Dispatchers.IO. */
-    suspend fun describe(context: Context, jpeg: ByteArray, retry: Boolean = false): String {
+    /**
+     * One description. Runs on the calling thread, so callers use Dispatchers.IO.
+     *
+     * [onSentence] is handed each finished sentence the moment it is complete, and the remainder
+     * last with `last = true`, so the voice can start on the first sentence while the model is
+     * still writing the rest. A caller that speaks nothing simply ignores it.
+     */
+    suspend fun describe(
+        context: Context,
+        jpeg: ByteArray,
+        retry: Boolean = false,
+        onSentence: suspend (String, Boolean) -> Unit = { _, _ -> },
+    ): String {
         val current = load(context) ?: return ""
         val detailed = detailed(context)
         val maxTokens = if (detailed) MAX_TOKENS_DETAILED else MAX_TOKENS_SHORT
@@ -292,14 +303,33 @@ object Local {
             val startedAt = System.currentTimeMillis()
             var firstMs = -1L
             var chunks = 0
+            var emitted = 0
+            var firstPieceMs = -1L
             conversation.sendMessageStream(contents).collect { message ->
                 if (firstMs < 0) firstMs = System.currentTimeMillis() - startedAt
                 chunks++
                 builder.append(
                     message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text },
                 )
+                val sofar = builder.toString()
+                val end = Arabic.sentenceEnd(sofar, emitted)
+                if (end > emitted) {
+                    val piece = sofar.substring(emitted, end).trim()
+                    emitted = end
+                    if (piece.isNotEmpty()) {
+                        if (firstPieceMs < 0) firstPieceMs = System.currentTimeMillis() - startedAt
+                        runCatching { onSentence(piece, false) }
+                    }
+                }
             }
-            val text = builder.toString().trim()
+            val whole = builder.toString()
+            val rest = if (emitted < whole.length) whole.substring(emitted).trim() else ""
+            if (rest.isNotEmpty()) {
+                if (firstPieceMs < 0) firstPieceMs = System.currentTimeMillis() - startedAt
+                runCatching { onSentence(rest, true) }
+            }
+            if (firstPieceMs >= 0) Trace.mark(context, "model: first piece at=" + firstPieceMs + "ms")
+            val text = whole.trim()
             val total = System.currentTimeMillis() - startedAt
             val perChunk = if (chunks > 0) total / chunks else 0L
             Trace.event(

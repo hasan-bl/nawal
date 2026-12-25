@@ -92,8 +92,13 @@ object Voice {
             if (worker?.isAlive == true) return
             val thread = Thread({
                 while (true) {
-                    val line = queue.poll(30, TimeUnit.SECONDS) ?: continue
-                    runCatching { play(context.applicationContext, line.text) }
+                    val first = queue.poll(30, TimeUnit.SECONDS) ?: continue
+                    // Everything already waiting becomes one utterance. Two syntheses in a row
+                    // leave a silent gap between them, and a gap is what he hears as hesitation.
+                    val more = ArrayList<Line>()
+                    queue.drainTo(more)
+                    val text = (listOf(first) + more).joinToString(" ") { it.text }
+                    runCatching { play(context.applicationContext, text) }
                 }
             }, "basira-voice")
             thread.isDaemon = true
