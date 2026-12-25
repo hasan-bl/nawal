@@ -38,17 +38,25 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The whole app: one screen, two buttons. Nothing runs at startup except the trace line and the
- * camera preview. No model, no list, no check before a press.
+ * The whole app: one screen, two big buttons, a continuous mode, a log, and the experimental
+ * on-device switch. Nothing runs at startup except the trace line and the camera preview.
  */
 class MainActivity : ComponentActivity() {
 
     private var capture: ImageCapture? = null
+    private var previewView: PreviewView? = null
     private var status by mutableStateOf("جاهز")
+    private var running by mutableStateOf(false)
+    private var localOn by mutableStateOf(false)
+    private var loop: Job? = null
+    private var lastSpoken: String = ""
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         Trace.mark(this, "camera-permission: " + granted)
@@ -74,19 +82,16 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Screen() {
         val context = LocalContext.current
-        // Read once, off the composition path: the first frame must not touch the model switch,
-        // the model file, or anything else that could ever block.
-        var localOn by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             Trace.mark(context, "first-frame")
             localOn = Local.enabled(context)
         }
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AndroidView(
                 factory = { ctx -> PreviewView(ctx).also { previewView = it } },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
-            Text(text = status, color = Color.White, fontSize = 22.sp)
+            Text(text = status, color = Color.White, fontSize = 20.sp)
             Button(
                 onClick = {
                     Trace.mark(context, "press: open-camera")
@@ -96,15 +101,22 @@ class MainActivity : ComponentActivity() {
                         permission.launch(Manifest.permission.CAMERA)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(88.dp),
-            ) { Text("افتح الكاميرا", fontSize = 26.sp) }
+                modifier = Modifier.fillMaxWidth().height(76.dp),
+            ) { Text("افتح الكاميرا", fontSize = 24.sp) }
             Button(
                 onClick = {
                     Trace.mark(context, "press: describe")
-                    describeNow()
+                    lifecycleScope.launch { describeOnce() }
                 },
-                modifier = Modifier.fillMaxWidth().height(88.dp),
-            ) { Text("صف ما أمامي", fontSize = 26.sp) }
+                modifier = Modifier.fillMaxWidth().height(76.dp),
+            ) { Text("صف ما أمامي", fontSize = 24.sp) }
+            Button(
+                onClick = {
+                    Trace.mark(context, "press: continuous")
+                    if (running) stopLoop() else startLoop()
+                },
+                modifier = Modifier.fillMaxWidth().height(76.dp),
+            ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             Button(
                 onClick = {
                     val on = !localOn
@@ -112,7 +124,7 @@ class MainActivity : ComponentActivity() {
                     Trace.mark(context, "press: local-toggle " + on)
                     Local.setEnabled(context, on)
                     if (on) {
-                        Speak.say(context, "الوصف على الجهاز صار مفتوحاً")
+                        Speak.say(context, "الوصف على الجهاز تجريبي وغير موثوق. شغّلته الآن.")
                         if (!Local.ready(context)) {
                             Speak.say(context, "أنزّل النموذج الآن")
                             lifecycleScope.launch {
@@ -121,24 +133,27 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     } else {
-                        Speak.say(context, "الوصف على الجهاز صار مغلقاً")
+                        Speak.say(context, "الوصف على الجهاز مغلق. الوصف الآن من الخادم.")
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
-            ) { Text(if (localOn) "الوصف على الجهاز: مفتوح" else "الوصف على الجهاز: مغلق", fontSize = 20.sp) }
+            ) {
+                Text(
+                    if (localOn) "الوصف على الجهاز: تجريبي وغير موثوق — مفتوح"
+                    else "الوصف على الجهاز: تجريبي وغير موثوق — مغلق",
+                    fontSize = 17.sp,
+                )
+            }
             Button(
                 onClick = {
                     Trace.mark(context, "press: trace")
-                    val tail = Trace.tail(context)
-                    status = tail
+                    status = Trace.tail(context)
                     Speak.say(context, "آخر الخطوات في السجل")
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp),
-            ) { Text("السجل", fontSize = 20.sp) }
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("السجل", fontSize = 18.sp) }
         }
     }
-
-    private var previewView: PreviewView? = null
 
     private fun openCamera() {
         val view = previewView ?: run {
@@ -153,7 +168,9 @@ class MainActivity : ComponentActivity() {
                 val provider = future.get()
                 val preview = Preview.Builder().build()
                 preview.surfaceProvider = view.surfaceProvider
-                val imageCapture = ImageCapture.Builder().build()
+                val imageCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .build()
                 provider.unbindAll()
                 provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
                 capture = imageCapture
@@ -168,48 +185,99 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun describeNow() {
+    /** One photo, one description, spoken. */
+    private suspend fun describeOnce(): String {
         val imageCapture = capture ?: run {
             status = "افتح الكاميرا أولاً"
             Trace.mark(this, "describe: camera not open")
             Speak.say(this, "افتح الكاميرا أولاً")
-            return
+            return ""
         }
         status = "ألتقط الصورة"
-        lifecycleScope.launch {
-            val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
-                Trace.mark(this@MainActivity, "describe: capture failed " + failure.javaClass.simpleName)
-                status = "تعذّر التصوير"
-                Speak.say(this@MainActivity, "تعذّر التصوير")
-                return@launch
-            }
-            Trace.mark(this@MainActivity, "describe: captured " + file.length() + " bytes")
-            status = "أصف الصورة"
-            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-            // Phase 2, behind the switch: the on-device model first when it is on and the file is
-            // whole; the worker is the fallback, and a local failure says why in the trace.
-            var answer = ""
-            if (Local.enabled(this@MainActivity)) {
-                if (Local.ready(this@MainActivity)) {
-                    Trace.mark(this@MainActivity, "describe: local path")
-                    answer = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
-                } else {
-                    Trace.mark(this@MainActivity, "describe: local on but model missing")
-                }
-            }
-            if (answer.isBlank()) {
-                Trace.mark(this@MainActivity, "describe: worker path")
-                answer = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
-            }
-            file.delete()
-            if (answer.isBlank()) {
-                status = "لم يصل وصف"
-                Speak.say(this@MainActivity, "لم يصل وصف. تحقّق من الاتصال.")
+        val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
+            Trace.mark(this, "describe: capture failed " + failure.javaClass.simpleName)
+            status = "تعذّر التصوير"
+            Speak.say(this, "تعذّر التصوير")
+            return ""
+        }
+        val raw = withContext(Dispatchers.IO) { file.readBytes() }
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw) }
+        file.delete()
+        Trace.mark(this, "describe: captured " + raw.size + " -> sent " + bytes.size)
+        status = "أصف الصورة"
+        val answer = answer(bytes)
+        if (answer.isBlank()) {
+            status = "لم يصل وصف"
+            return ""
+        }
+        status = answer
+        return answer
+    }
+
+    private suspend fun answer(bytes: ByteArray): String {
+        var text = ""
+        if (Local.enabled(this)) {
+            if (Local.ready(this)) {
+                Trace.mark(this, "describe: local path")
+                text = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
+                if (text.isNotBlank()) Trace.mark(this, "local answered chars=" + text.length)
             } else {
-                status = answer
-                Speak.say(this@MainActivity, answer)
+                Trace.mark(this, "describe: local on but model missing")
             }
         }
+        if (text.isBlank()) {
+            Trace.mark(this, "describe: worker path")
+            text = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
+        }
+        return text.trim()
+    }
+
+    /** Continuous description: a frame every few seconds, spoken only when it says something new. */
+    private fun startLoop() {
+        if (capture == null) {
+            status = "افتح الكاميرا أولاً"
+            Speak.say(this, "افتح الكاميرا أولاً")
+            return
+        }
+        running = true
+        lastSpoken = ""
+        Speak.say(this, "بدأ الوصف المستمر")
+        Trace.mark(this, "loop: start")
+        loop = lifecycleScope.launch {
+            while (isActive && running) {
+                val startedAt = System.currentTimeMillis()
+                val text = describeOnce()
+                if (text.isNotBlank() && !same(text, lastSpoken)) {
+                    lastSpoken = text
+                    Speak.say(this@MainActivity, text)
+                }
+                val spent = System.currentTimeMillis() - startedAt
+                Trace.mark(this@MainActivity, "loop: frame done in " + spent + "ms chars=" + text.length)
+                delay(500L)
+            }
+        }
+    }
+
+    private fun stopLoop() {
+        running = false
+        loop?.cancel()
+        loop = null
+        Trace.mark(this, "loop: stop")
+        Speak.say(this, "توقف الوصف المستمر")
+        status = "توقف الوصف المستمر"
+    }
+
+    /** Cheap sameness check so a still scene is not described over and over. */
+    private fun same(a: String, b: String): Boolean {
+        if (b.isBlank()) return false
+        val x = a.trim()
+        val y = b.trim()
+        if (x == y) return true
+        val shorter = minOf(x.length, y.length)
+        if (shorter < 12) return false
+        var common = 0
+        for (index in 0 until shorter) if (x[index] == y[index]) common++
+        return common.toDouble() / shorter > 0.85
     }
 
     private suspend fun shoot(imageCapture: ImageCapture): File = withContext(Dispatchers.IO) {

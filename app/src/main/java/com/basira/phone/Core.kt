@@ -96,6 +96,39 @@ object Trace {
     }
 }
 
+
+/** Turns a full-size camera JPEG into something a slow uplink can actually send. */
+object Photo {
+    /** Downscales to [maxEdge] pixels on the long side and re-encodes at [quality]. */
+    fun shrink(jpeg: ByteArray, maxEdge: Int = 1024, quality: Int = 80): ByteArray {
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge * 2) sample *= 2
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
+                ?: return jpeg
+            val long = maxOf(decoded.width, decoded.height)
+            val scaled = if (long > maxEdge) {
+                val ratio = maxEdge.toFloat() / long
+                android.graphics.Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * ratio).toInt().coerceAtLeast(1),
+                    (decoded.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else decoded
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+            if (scaled !== decoded) scaled.recycle()
+            decoded.recycle()
+            val bytes = out.toByteArray()
+            if (bytes.isEmpty()) jpeg else bytes
+        }.getOrDefault(jpeg)
+    }
+}
+
 /** Speaking. His own engine is the system default; nothing here gates on a voice being reported. */
 object Speak {
     private var tts: TextToSpeech? = null
@@ -127,6 +160,8 @@ object Net {
 
     fun describe(context: Context, jpeg: ByteArray, mode: String = "describe"): String {
         val token = Trace.token(context) ?: return ""
+        val startedAt = System.currentTimeMillis()
+        Trace.mark(context, "worker: sending " + jpeg.size + " bytes")
         val body = JSONObject().apply {
             put("image", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
             put("mode", mode)
@@ -140,7 +175,11 @@ object Net {
         return runCatching {
             client.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
-                Trace.mark(context, "worker: code=" + response.code + " bytes=" + text.length)
+                Trace.mark(
+                    context,
+                    "worker: code=" + response.code + " bytes=" + text.length +
+                        " ms=" + (System.currentTimeMillis() - startedAt),
+                )
                 if (response.code in 200..299) {
                     runCatching { JSONObject(text).optString("text") }.getOrDefault(text)
                 } else ""
