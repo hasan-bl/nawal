@@ -63,7 +63,16 @@ class MainActivity : Activity() {
         refresh()
     }
 
-    private fun refresh() {
+    private fun refresh(keepStatus: Boolean = false) {
+        if (keepStatus) {
+            // Keep the precise reason on screen instead of replacing it with the generic line.
+            val part = ModelStore.partial(this)
+            download.text = if (part > 0) "أكمل التنزيل" else "نزّل الصوت"
+            download.isEnabled = true
+            progress.visibility = View.GONE
+            percent.text = ""
+            return
+        }
         if (ModelStore.ready(this)) {
             status.text = "الصوت جاهز ويعمل بلا إنترنت. اختر «صوت نوال» من إعدادات محرك النطق."
             download.text = "الصوت جاهز"
@@ -88,19 +97,21 @@ class MainActivity : Activity() {
         progress.progress = 0
         status.text = "أنزّل الصوت الآن"
         thread {
-            val ok = ModelStore.download(this) { written, total ->
+            val ok = ModelStore.download(this, progress = { written, total ->
                 val value = if (total > 0) (written * 100 / total).toInt() else 0
                 runOnUiThread {
                     progress.progress = value
                     percent.text = value.toString() + "%"
                     status.text = "أنزّل الصوت: " + value + " بالمئة"
                 }
-            }
+            }, stage = { message -> runOnUiThread { status.text = message } })
             runOnUiThread {
                 progress.visibility = View.GONE
                 percent.text = ""
-                if (!ok) status.text = "تعذّر التنزيل. تحقّق من الاتصال ثم أعد المحاولة، وسيكمل من حيث توقف."
-                refresh()
+                if (!ok && status.text.isBlank()) {
+                    status.text = "تعذّر التنزيل. تحقّق من الاتصال ثم أعد المحاولة، وسيكمل من حيث توقف."
+                }
+                refresh(keepStatus = !ok)
             }
         }
     }
