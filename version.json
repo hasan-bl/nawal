@@ -1,8 +1,8 @@
 {
-  "versionCode": 165,
-  "versionName": "2.8.0",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.0/Nawal-2.8.0.apk",
-  "size": 70556642,
-  "sha256": "1d0559e418ee9395e7d26c092dac9d21c9206c5b92c42ddb34991f2edb728089",
-  "notes": "سرعة النطق حتى 3.0 وزر مطابقة جيشو، تهيئة المحرك عند البدء، نطق فور جهوز الوصف، مطابقة على أقصى قالب مع عتبات قابلة للتعديل، وتحذير عند صور تسجيل متباينة، ونغمة واهتزاز عند التعرف."
+  "versionCode": 166,
+  "versionName": "2.8.1",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.1/Nawal-2.8.1.apk",
+  "size": 70560278,
+  "sha256": "b2f07398001e4ddcfea4c0cf502ba70077056c3fb896badc40dcf192f4479758",
+  "notes": "إخفاء النصوص عن قارئ الشاشة صار خياراً، والافتراضي مقفول: جيشو يقرأ الحالة والوصف مع الأزرار."
 }
