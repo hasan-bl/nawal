@@ -50,10 +50,19 @@ object Translator {
     private const val EOS_ID = 0
     private const val UNK_ID = 2
     private const val PAD_ID = 62801L
-    private const val MAX_TOKENS = 64
+    private const val MAX_TOKENS = 40
 
     @Volatile var lastError: String? = null
         private set
+
+    /** Session cache: a chair is a chair, and the same sentence repeats frame after frame. */
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile var cacheHits = 0
+        private set
+    @Volatile var cacheMisses = 0
+        private set
+
+    private fun keyOf(english: String) = english.trim().lowercase().replace(Regex("\\s+"), " ")
 
     private fun dir(context: Context): File = File(context.filesDir, "marian-en-ar").apply { mkdirs() }
 
@@ -186,6 +195,13 @@ object Translator {
 
     /** One English sentence in, one Arabic sentence out, or null with [lastError] set. */
     fun translate(context: Context, english: String): String? {
+        val key = keyOf(english)
+        cache[key]?.let {
+            cacheHits++
+            Trace.mark(context, "translate: cache hit hits=" + cacheHits + " misses=" + cacheMisses)
+            return it
+        }
+        cacheMisses++
         if (!prepare(context)) return null
         return try {
             val ids = encode(english)
@@ -198,10 +214,13 @@ object Translator {
             val encoded = encoderSession!!.run(mapOf("input_ids" to hiddenInput, "attention_mask" to attention))
             val hidden = encoded[0] as OnnxTensor
 
+            // The cap follows the sentence: a short source needs few target tokens, and a generous
+            // cap only gives the decoder room to ramble.
+            val cap = (english.split(Regex("\\s+")).size * 2 + 6).coerceIn(12, MAX_TOKENS)
             val out = ArrayList<Int>()
             val seq = ArrayList<Long>().apply { add(PAD_ID) }
             var stop = false
-            repeat(MAX_TOKENS) {
+            repeat(cap) {
                 if (stop) return@repeat
                 val inputIds = OnnxTensor.createTensor(environment, LongBuffer.wrap(seq.toLongArray()), longArrayOf(1, seq.size.toLong()))
                 val result = decoderSession!!.run(
@@ -228,7 +247,9 @@ object Translator {
             hiddenInput.close()
             attention.close()
             encoded.close()
-            decode(out)
+            val arabic = decode(out)
+            if (arabic.isNotBlank()) cache[key] = arabic
+            arabic
         } catch (t: Throwable) {
             lastError = t.javaClass.simpleName + ": " + (t.message ?: "").take(140)
             null

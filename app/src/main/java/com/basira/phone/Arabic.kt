@@ -104,6 +104,90 @@ object Arabic {
         return working.trim()
     }
 
+    private val TRAILING_STUBS = listOf(
+        "and", "with", "of", "in", "on", "at", "to", "the", "a", "an", "that", "which", "near",
+        "beside", "next", "is", "are", "was", "were", "its", "his", "her", "their",
+    )
+
+    /**
+     * Trims an English sentence that was cut off mid-thought by the token cap. A truncated
+     * sentence translates into nonsense, which is what he heard as gibberish.
+     */
+    fun trimIncomplete(english: String): String {
+        var working = english.trim()
+        if (working.isEmpty()) return ""
+        // Drop a dangling conjunction or article at the end: "… in front of you, with a"
+        while (true) {
+            val lastWord = working.trimEnd('.', ',', ';', ':', '!', '?', ' ').substringAfterLast(' ')
+            if (lastWord.lowercase() in TRAILING_STUBS) {
+                working = working.trimEnd('.', ',', ';', ':', '!', '?', ' ').substringBeforeLast(' ', "")
+            } else break
+        }
+        working = working.trimEnd(',', ';', ':', ' ', '-')
+        if (working.isEmpty()) return ""
+        if (working.last() !in ".!?") working += "."
+        return working
+    }
+
+    private val ARABIC_LETTERS = '\u0600'..'\u06FF'
+
+    /**
+     * Whether an Arabic sentence is fit to be spoken: real Arabic letters, long enough to be a
+     * description, and not a stutter of the same word (which is what a bad decode looks like).
+     */
+    fun sane(arabic: String): Boolean {
+        val text = arabic.trim()
+        if (text.length < 8) return false
+        val letters = text.count { it in ARABIC_LETTERS }
+        if (letters < 6) return false
+        if (latinShare(text) > 0.5) return false
+        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size < 2) return false
+        var run = 1
+        for (index in 1 until words.size) {
+            if (words[index] == words[index - 1]) {
+                run++
+                if (run >= 3) return false
+            } else run = 1
+        }
+        return true
+    }
+
+    /**
+     * The model's own output, before translation: is it a description at all, or the kind of
+     * invention we must never speak (a web page, a url, a stutter, a note about the camera)?
+     */
+    fun garbage(english: String): String {
+        val text = english.trim()
+        if (text.isEmpty()) return "empty"
+        val lower = text.lowercase()
+        if (latinShare(text) < 0.5) return "" // not the usual case; let the Arabic side decide
+        if (lower.contains("http") || lower.contains("www.") || lower.contains("html") ||
+            lower.contains("<") || lower.contains("&lt;") || lower.contains("الانغ") ||
+            lower.contains("javascript") || lower.contains("screen capture")
+        ) return "web fragment"
+        if (Regex("(.)\\1{3,}").containsMatchIn(text)) return "punctuation run"
+        val words = lower.split(Regex("[^\\p{L}]+")).filter { it.isNotBlank() }
+        var run = 1
+        for (index in 1 until words.size) {
+            if (words[index] == words[index - 1]) {
+                run++
+                if (run >= 3) return "repeated word"
+            } else run = 1
+        }
+        if (words.size < 3) return "too short"
+        if (PHOTO_WORDS.any { lower.contains(it) }) return "photography talk"
+        return ""
+    }
+
+    /** The first complete sentence, for short descriptions of a multi-sentence answer. */
+    fun firstSentence(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val end = trimmed.indexOfFirst { it == '.' || it == '!' || it == '?' }
+        return if (end > 0) trimmed.substring(0, end + 1).trim() else trimmed
+    }
+
     fun hasLatin(text: String): Boolean = text.any { it in 'a'..'z' || it in 'A'..'Z' }
 
     /** Share of letters that are Latin, 0..1. */

@@ -52,7 +52,7 @@ object Local {
     fun setDetailed(context: android.content.Context, value: Boolean) =
         context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
             .edit().putString("length", if (value) "detailed" else "short").apply()
-    private const val MAX_TOKENS_SHORT = 40
+    private const val MAX_TOKENS_SHORT = 56
     private const val MAX_TOKENS_DETAILED = 96
 
     private var engine: Engine? = null

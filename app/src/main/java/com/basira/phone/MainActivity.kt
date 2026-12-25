@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
     private var frameStage = "ok"
     private var frameError = ""
     private var frameLength = "short"
+    private var spoken by mutableStateOf("")
     private var rateWarned = false
     private var loop: Job? = null
     private var lastSpoken: String = ""
@@ -140,8 +141,10 @@ class MainActivity : ComponentActivity() {
                 factory = { ctx -> PreviewView(ctx).also { previewView = it } },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
+            Text(text = status, color = Color.White, fontSize = 20.sp)
+            // The only node his screen reader is told to announce by itself: the description.
             Text(
-                text = status,
+                text = spoken,
                 color = Color.White,
                 fontSize = 20.sp,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -642,10 +645,25 @@ class MainActivity : ComponentActivity() {
         frameCaptureMs = System.currentTimeMillis() - captureStartedAt
         Trace.mark(this, "capture: ms=" + frameCaptureMs)
         val raw = withContext(Dispatchers.IO) { file.readBytes() }
-        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw) }
+        val edge = Photo.edge(this)
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        Trace.mark(this, "photo: edge=" + edge + " bytes=" + bytes.size)
         file.delete()
         Trace.mark(this, "describe: captured " + raw.size + " -> sent " + bytes.size)
         maybeAutoTorch(this, bytes)
+        // A frame too dark or too flat to describe: say it on screen instead of inventing a scene.
+        val brightness = Photo.meanLuminance(bytes)
+        val detail = Photo.detail(bytes)
+        Trace.mark(this, "photo: luminance=" + brightness + " detail=" + detail)
+        if (brightness < 22 || detail < 3) {
+            frameStage = "frame"
+            frameError = "luminance=" + brightness + " detail=" + detail
+            reportFrame()
+            status = if (brightness < 22) "المكان مظلم جداً. وجّه الكاميرا نحو ضوء أو شغّل الفلاش."
+            else "الصورة غير واضحة. ثبّت الهاتف لحظة ثم أعد المحاولة."
+            spoken = status
+            return ""
+        }
         status = "أصف الصورة"
         val answer = answer(bytes)
         if (answer.isBlank()) {
@@ -660,6 +678,7 @@ class MainActivity : ComponentActivity() {
         frameChars = answer.length
         reportFrame()
         status = answer
+        spoken = answer
         // The one thing the app speaks: the description itself.
         Speak.sayTimed(this, answer) { ms -> Trace.mark(this, "speak: ms=" + ms + " chars=" + answer.length) }
         return answer
@@ -668,14 +687,24 @@ class MainActivity : ComponentActivity() {
     private suspend fun answer(bytes: ByteArray): String {
         var text = ""
         if (Local.enabled(this)) {
-            if (Local.ready(this) && Translator.isReady(this)) {
+            if (Local.ready(this) && Translation.isReady(this)) {
                 Trace.mark(this, "describe: local path")
                 val modelStartedAt = System.currentTimeMillis()
                 val rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
                 val modelMs = System.currentTimeMillis() - modelStartedAt
                 frameModelMs = modelMs
                 Trace.mark(this@MainActivity, "local: model done ms=" + modelMs + " chars=" + rawEnglish.length)
-                val english = Arabic.cleanEnglish(rawEnglish)
+                val garbage = Arabic.garbage(rawEnglish)
+                if (garbage.isNotEmpty()) {
+                    frameStage = "gate"
+                    frameError = garbage + ": " + rawEnglish.take(60)
+                    reportFrame()
+                    status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
+                    spoken = status
+                    return ""
+                }
+                val cleaned = Arabic.cleanEnglish(rawEnglish)
+                val english = Arabic.trimIncomplete(if (Local.detailed(this)) cleaned else Arabic.firstSentence(cleaned))
                 Trace.mark(this@MainActivity, "local: after filter chars=" + english.length)
                 if (english.isBlank()) {
                     frameStage = "filter"
@@ -687,7 +716,7 @@ class MainActivity : ComponentActivity() {
                 if (english.isNotBlank()) {
                     val startedAt = System.currentTimeMillis()
                     Trace.mark(this, "translate: start chars=" + english.length)
-                    val arabic = withContext(Dispatchers.IO) { Translator.translate(this@MainActivity, english) }
+                    val arabic = withContext(Dispatchers.IO) { Translation.translate(this@MainActivity, english) }
                     val translateMs = System.currentTimeMillis() - startedAt
                     frameTranslateMs = translateMs
                     Trace.mark(
@@ -707,9 +736,9 @@ class MainActivity : ComponentActivity() {
                     }
                     // Nothing English reaches his ear: known words are replaced, the rest is spelled
                     // in Arabic letters, and a sentence that is mostly Latin is a failed translation.
-                    if (Arabic.latinShare(arabic) > 0.5) {
-                        frameStage = "latin"
-                        frameError = "mostly latin: " + arabic.take(60)
+                    if (!Arabic.sane(arabic)) {
+                        frameStage = "gibberish"
+                        frameError = "not usable: " + arabic.take(60)
                         Trace.event(this@MainActivity, "translate: mostly latin, dropped")
                         status = "لم أستطع ترجمة الوصف"
                         status = "عذراً، لم أستطع ترجمة الوصف إلى العربية."

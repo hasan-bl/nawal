@@ -51,9 +51,16 @@ object Trace {
         val now = System.currentTimeMillis()
         if (now - lastPostAt < 20_000L) return
         val lines = ArrayList<String>()
-        while (lines.size < 6) {
+        var size = 0
+        while (lines.size < 10) {
             val next = pending.poll() ?: break
+            if (size + next.length > 3_500) {
+                // Keep the batch inside the server's 4000 characters, and never lose the tail.
+                pending.add(next)
+                break
+            }
             lines.add(next)
+            size += next.length + 3
         }
         if (lines.isEmpty()) return
         lastPostAt = now
@@ -111,7 +118,7 @@ object Trace {
                 put("model", "SMOL")
                 put("path", "trace")
                 put("kind", "step")
-                put("message", line.take(400))
+                put("message", line.take(4_000))
                 put("rawExcerpt", "")
             }.toString().toRequestBody(JSON)
             val request = Request.Builder()
@@ -152,6 +159,43 @@ object Photo {
             bitmap.recycle()
             if (count == 0) 128 else (total / count).toInt()
         }.getOrDefault(128)
+    }
+
+    /** The edge he chose: 384 fast, 640 default, 1024 accurate. Smaller is much faster. */
+    fun edge(context: Context): Int {
+        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "640")
+        return when (value) {
+            "384" -> 384
+            "1024" -> 1024
+            else -> 640
+        }
+    }
+
+    fun setEdge(context: Context, value: String) =
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit().putString("edge", value).apply()
+
+    /** How much fine detail a frame carries: mean difference between neighbouring pixels. */
+    fun detail(jpeg: ByteArray): Int {
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 48) sample *= 2
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return 99
+            var total = 0L
+            var count = 0
+            for (x in 1 until bitmap.width) {
+                for (y in 1 until bitmap.height) {
+                    val here = bitmap.getPixel(x, y) and 0xFF
+                    val left = bitmap.getPixel(x - 1, y) and 0xFF
+                    total += kotlin.math.abs(here - left)
+                    count++
+                }
+            }
+            bitmap.recycle()
+            if (count == 0) 99 else (total / count).toInt()
+        }.getOrDefault(99)
     }
 
     /** Downscales to [maxEdge] pixels on the long side and re-encodes at [quality]. */
@@ -368,14 +412,6 @@ object Speak {
             finishedCallbacks[id] = onSpoken
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
         }.onFailure { onSpoken(0L) }
-    }
-
-    fun progress(context: Context, text: String) {
-        if (speaking) return
-        runCatching {
-            if (tts == null) start(context)
-            tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "nawal-p-" + System.currentTimeMillis())
-        }
     }
 }
 
