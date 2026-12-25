@@ -313,10 +313,29 @@ object Speak {
      * other apps' media; "media" behaves like music and gets ducked or paused by other playback.
      * The accessibility stream is the default because a screen-reader user is the one who gains.
      */
-    fun stream(context: Context): String = prefs(context).getString(KEY_STREAM, "media") ?: "media"
+    fun stream(context: Context): String {
+        // A silent media stream is a silent app: the default is the accessibility path, which
+        // follows the screen reader's own volume.
+        migrateStream(context)
+        return prefs(context).getString(KEY_STREAM, "accessibility") ?: "accessibility"
+    }
+
+    /**
+     * Anyone who was left on the media path by the old default, and never chose it himself, is moved
+     * once. A deliberate choice is never touched.
+     */
+    private fun migrateStream(context: Context) {
+        val p = prefs(context)
+        if (p.getBoolean("stream_chosen", false)) return
+        if (!p.getBoolean("stream_migrated", false)) {
+            p.edit().putString(KEY_STREAM, "accessibility").putBoolean("stream_migrated", true).apply()
+            Trace.event(context, "voice: stream defaulted to accessibility")
+        }
+    }
 
     fun setStream(context: Context, value: String) {
-        prefs(context).edit().putString(KEY_STREAM, value).apply()
+        // A deliberate choice: the one-time migration must never override it.
+        prefs(context).edit().putString(KEY_STREAM, value).putBoolean("stream_chosen", true).apply()
         applyAudio(context)
     }
 
@@ -492,8 +511,25 @@ object Speak {
      * spoken, the number is dropped rather than cutting it off.
      */
     /** Speaks [text] and reports how long the speech took, so the frame trace can include it. */
+    /** The volume of the path we are about to use, 0..max. */
+    fun volume(context: Context): Int {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return -1
+        val streamType = if (stream(context) == "accessibility") {
+            android.media.AudioManager.STREAM_ACCESSIBILITY
+        } else {
+            android.media.AudioManager.STREAM_MUSIC
+        }
+        return runCatching { manager.getStreamVolume(streamType) }.getOrDefault(-1)
+    }
+
     fun sayTimed(context: Context, text: String, onSpoken: (Long) -> Unit) {
         if (text.isBlank()) return
+        // Never go silent without a reason he can act on.
+        val level = volume(context)
+        if (level == 0) {
+            Trace.event(context, "voice: volume 0 on " + stream(context) + ", using the other path")
+            runCatching { tts?.setAudioAttributes(attributes(if (stream(context) == "accessibility") "media" else "accessibility")) }
+        }
         runCatching {
             if (tts == null) start(context)
             if (!languageSet) {
@@ -502,7 +538,11 @@ object Speak {
             }
             val id = "nawal-t-" + System.currentTimeMillis()
             finishedCallbacks[id] = onSpoken
-            Trace.mark(context, "speak: try engine=" + (boundEngine ?: "default") + " chars=" + text.length)
+            Trace.mark(
+                context,
+                "speak: try engine=" + (boundEngine ?: "default") + " chars=" + text.length +
+                    " volume=" + level + " path=" + stream(context),
+            )
             val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
             if (result != TextToSpeech.SUCCESS) {
                 Trace.event(context, "voice: speak refused code=" + result)

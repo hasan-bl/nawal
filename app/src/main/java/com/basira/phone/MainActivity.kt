@@ -1006,6 +1006,10 @@ class MainActivity : ComponentActivity() {
     /** Speaks the description with the neural voice when it is ready, and never with silence. */
     private suspend fun sayDescription(context: android.content.Context, text: String) {
         ttsUsed = "android"
+        if (Speak.volume(context) == 0) {
+            // Say it on screen: the description itself is the only thing the app speaks.
+            status = "مستوى الصوت منخفض. ارفع الصوت."
+        }
         Speak.sayTimed(context, text) { ms -> Trace.mark(context, "speak: ms=" + ms + " chars=" + text.length) }
     }
 
