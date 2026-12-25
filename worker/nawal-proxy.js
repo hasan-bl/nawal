@@ -1091,11 +1091,12 @@ const VOICE_ASSET_RE = /(voice|sawt|نطق|صوت)/i;
 // Pinned so the route never depends on api.github.com, which rate-limits shared egress. A newer
 // release is picked up from voice/version.json in the repo when the build team commits it.
 const VOICE_RELEASE = {
-  tag: "voice-v1.0.0",
-  asset: "NawalVoice-1.0.0.apk",
-  version: "1.0.0",
-  size: 9613743,
-  sha256: "71e8b8942b8ee641077ebc51ba7f3e037e372536b69182cdc75b868ee042ec55",
+  tag: "voice-v1.0.1",
+  asset: "NawalVoice-1.0.1.apk",
+  version: "1.0.1",
+  versionCode: 2,
+  size: 9616371,
+  sha256: "73b441a12347cfc8cbd59fd06c24403fedabbe5d2b21249c59876bd48fb89e34",
 };
 const VOICE_EXPECTED_SIZE = 9613743;
 
@@ -1173,6 +1174,7 @@ async function voiceAsset(env) {
       size: Number(env.VOICE_APK_SIZE || VOICE_RELEASE.size),
       tag: String(env.VOICE_VERSION || VOICE_RELEASE.version),
       version: String(env.VOICE_VERSION || VOICE_RELEASE.version),
+      versionCode: Number(env.VOICE_VERSION_CODE || VOICE_RELEASE.versionCode),
       digest: String(env.VOICE_SHA256 || VOICE_RELEASE.sha256),
     };
   }
@@ -1193,12 +1195,14 @@ async function voiceAsset(env) {
   const version = String((declared && declared.versionName) || VOICE_RELEASE.version);
   const size = Number((declared && declared.size) || VOICE_RELEASE.size);
   const sha256 = String((declared && declared.sha256) || VOICE_RELEASE.sha256).toLowerCase();
+  const versionCode = Number((declared && declared.versionCode) || VOICE_RELEASE.versionCode);
   return {
     url: `https://github.com/${REPO}/releases/download/${tag}/${asset}`,
     name: asset,
     size,
     tag,
     version,
+    versionCode,
     digest: sha256,
   };
 }
@@ -1218,6 +1222,7 @@ async function serveVoiceVersion(env) {
   const sha256 = String(asset.digest || "").replace(/^sha256:/i, "").toLowerCase();
   return json({
     version: asset.version,
+    versionCode: Number.isFinite(Number(asset.versionCode)) ? Number(asset.versionCode) : null,
     size: Number(asset.size || 0),
     sha256: /^[0-9a-f]{64}$/.test(sha256) ? sha256 : null,
     url: "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/voice/latest.apk",
