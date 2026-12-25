@@ -62,3 +62,7 @@
 > Do not rely on it alone for crossing a road, identifying medicine, or emergencies.
 
 Personal project, not a store app. This repository holds the built APKs and the version file only; the source code is not published here.
+
+## المصدر
+
+الكود الكامل للتطبيق في مجلد [`app/`](app/README.md): كيف يُبنى، وما يفعله كل ملف. كل إصدار يُنشر يُرفق مصدره هنا.
