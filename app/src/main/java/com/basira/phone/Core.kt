@@ -306,6 +306,9 @@ object Speak {
         private set
 
     private val finishedCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Long) -> Unit>()
+    private val pendingText = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val queuedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val retried = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     private val utteranceStart = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private const val PREFS = "nawal_voice"
@@ -446,7 +449,15 @@ object Speak {
                     instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             speaking = true
-                            if (utteranceId != null) utteranceStart[utteranceId] = System.currentTimeMillis()
+                            if (utteranceId != null) {
+                                utteranceStart[utteranceId] = System.currentTimeMillis()
+                                val queued = queuedAt.remove(utteranceId)
+                                Trace.mark(
+                                    context,
+                                    "voice: started id=" + utteranceId.takeLast(6) +
+                                        " onStart_ms=" + (if (queued == null) -1 else System.currentTimeMillis() - queued),
+                                )
+                            }
                         }
                         override fun onDone(utteranceId: String?) {
                             speaking = false
@@ -456,7 +467,28 @@ object Speak {
                         }
                         @Deprecated("older API")
                         override fun onError(utteranceId: String?) { speaking = false }
-                        override fun onError(utteranceId: String?, errorCode: Int) { speaking = false }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            speaking = false
+                            val id = utteranceId ?: return
+                            val started = utteranceStart.remove(id) != null
+                            val text = pendingText.remove(id)
+                            queuedAt.remove(id)
+                            finishedCallbacks.remove(id)
+                            Trace.event(
+                                context,
+                                "voice: error id=" + id.takeLast(6) + " code=" + errorCode + " started=" + started,
+                            )
+                            // Only a sentence the engine itself reports as failed, and only if it
+                            // never started, is spoken again. A slow engine is not a failure.
+                            if (!started && text != null && retried.add(id)) {
+                                Trace.event(context, "voice: retried reason=onError code=" + errorCode + " onStart_ms=-1")
+                                val retryId = "nawal-e-" + System.currentTimeMillis()
+                                pendingText[retryId] = text
+                                queuedAt[retryId] = System.currentTimeMillis()
+                                runCatching { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, retryId) }
+                            }
+                        }
                     })
                 }
                 if (!ready && chosen != null) {
@@ -598,6 +630,8 @@ object Speak {
             }
             val id = "nawal-t-" + System.currentTimeMillis()
             finishedCallbacks[id] = onSpoken
+            pendingText[id] = text
+            queuedAt[id] = System.currentTimeMillis()
             Trace.mark(
                 context,
                 "speak: try engine=" + (boundEngine ?: "default") + " chars=" + text.length +
@@ -606,41 +640,15 @@ object Speak {
             val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
             if (result != TextToSpeech.SUCCESS) {
                 Trace.event(context, "voice: speak refused code=" + result)
+                pendingText.remove(id)
+                queuedAt.remove(id)
                 onSpoken(0L)
-            } else {
-                watchSpeech(context, text, id, onSpoken)
             }
+            // No stopwatch. The engine's own onStart decides whether a sentence started, and its
+            // own onError decides whether it failed: a timer here spoke the description twice.
         }.onFailure { onSpoken(0L) }
     }
 
-    /**
-     * A cold engine can accept a sentence and take a few seconds to start it. Two seconds was too
-     * impatient: it dropped the sentence, reset the engine and spoke again, four times in a row in
-     * one session. Six seconds, one retry on the same engine, and the engine is replaced only if the
-     * retry is refused outright.
-     */
-    private fun watchSpeech(context: Context, text: String, id: String, onSpoken: (Long) -> Unit) {
-        val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
-        watchdog.postDelayed({
-            if (utteranceStart.containsKey(id)) return@postDelayed
-            finishedCallbacks.remove(id)
-            if (!finishedCallbacks.containsKey(id)) return@postDelayed
-            Trace.event(context, "voice: nothing started in 6s, speaking again on the same engine")
-            finishedCallbacks.remove(id)
-            val retryId = "nawal-r-" + System.currentTimeMillis()
-            finishedCallbacks[retryId] = onSpoken
-            val retried = runCatching {
-                tts?.setSpeechRate(rate(context))
-                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, retryId)
-            }.getOrDefault(TextToSpeech.ERROR)
-            if (retried != TextToSpeech.SUCCESS) {
-                finishedCallbacks.remove(retryId)
-                Trace.event(context, "voice: the engine refused the retry, back to the default engine")
-                resetToDefault(context)
-                onSpoken(0L)
-            }
-        }, 6000)
-    }
 }
 
 /** The proxy: register once, then one description per call. */

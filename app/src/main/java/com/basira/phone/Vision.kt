@@ -53,7 +53,7 @@ object Vision {
     private const val EYE_MID_Y = 51.60f
     private const val EYE_DISTANCE = 35.24f
 
-    class Face(val box: Box, val embedding: FloatArray)
+    class Face(val box: Box, val embedding: FloatArray, val score: Float = 0f)
 
     /** A box in pixels. Plain numbers, not RectF, so the maths can be unit-tested off a phone. */
     class Box(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -161,7 +161,7 @@ object Vision {
                 null
             }
             aligned.recycle()
-            if (vector != null) faces.add(Face(candidate.box, vector))
+            if (vector != null) faces.add(Face(candidate.box, vector, candidate.score))
         }
         bitmap.recycle()
         return Frame(faces, System.currentTimeMillis() - started, "", bitmap.width, bitmap.height)
@@ -264,13 +264,20 @@ object Vision {
             }
             candidates.add(Detected(boxRect, probability, points))
         }
+        var maxScore = 0f
+        for (candidate in candidates) if (candidate.score > maxScore) maxScore = candidate.score
+        // Echoes of the same face are usually much weaker than the face itself.
+        val above = candidates.filter { it.score >= 0.6f * maxScore }
+        // A box smaller than a fortieth of the frame is not a person in front of him.
+        val floor = 0.04f * INPUT * INPUT
+        val sized = above.filter { it.box.width * it.box.height >= floor }
+        val kept = thin(sized, NMS_IOU)
         Trace.event(
             context,
-            "faces: raw=" + candidates.size + " max=" + rawMax + " max_p=" + sigmoid(rawMax) +
-                " decode=logits threshold=" + DETECT_SCORE +
-                " kept=" + thin(candidates, NMS_IOU).size + " iou_dropped=" + (candidates.size - thin(candidates, NMS_IOU).size),
+            "faces: raw=" + candidates.size + " max=" + rawMax + " max_p=" + maxScore +
+                " above06=" + above.size + " after_area=" + sized.size + " kept=" + kept.size,
         )
-        return thin(candidates, NMS_IOU)
+        return kept
     }
 
     /** Keeps the best box of each group that overlaps: one face, one detection. */
@@ -400,6 +407,9 @@ object Vision {
 
     /** Biggest face first: the one nearest the phone is the one he means. */
     fun bySize(faces: List<Face>): List<Face> = faces.sortedByDescending { it.box.width * it.box.height }
+
+    /** The face the detector believes in most: the one that gets the name. */
+    fun byScore(faces: List<Face>): List<Face> = faces.sortedByDescending { it.score }
 
     /**
      * A detection whose centre is outside the frame is not a person standing in front of him: on a

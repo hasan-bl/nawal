@@ -1488,7 +1488,7 @@ class MainActivity : ComponentActivity() {
                 frame.faces.isEmpty() -> "لا أرى وجهاً أمامي. قرّب الهاتف أو أضف ضوءاً."
                 people.isEmpty() -> "أرى " + frame.faces.size + " وجهاً، لكن لا أعرف أحداً بعد. سجّل من تعرفه من شاشة الأشخاص."
                 else -> {
-                    val ordered = Vision.realFaces(frame.faces, frame.width, frame.height)
+                    val ordered = Vision.byScore(frame.faces)
                     val match = Recognition.bestMatch(people, ordered[0].embedding)
                     Trace.event(
                         this,
@@ -1497,7 +1497,9 @@ class MainActivity : ComponentActivity() {
                     )
                     val name = Recognition.announce(match) ?: "لا أعرف هذا الوجه"
                     val other = ordered.getOrNull(1)
-                    if (other != null && Vision.twoPeople(ordered[0], other, frame.width, frame.height)) {
+                    if (other != null && other.score >= 0.8f * ordered[0].score &&
+                        Vision.twoPeople(ordered[0], other, frame.width, frame.height)
+                    ) {
                         name + "، وهناك وجه آخر معه"
                     } else {
                         name
@@ -1554,21 +1556,10 @@ class MainActivity : ComponentActivity() {
                     Vision.Frame(emptyList(), 0L, "exception")
                 }
                 Trace.event(this, "enroll: round=" + round + " faces=" + frame.faces.size + " sidecar=" + frame.ms + "ms")
-                val ordered = Vision.realFaces(frame.faces, frame.width, frame.height)
-                val second = ordered.getOrNull(1)
-                val two = second != null && Vision.twoPeople(ordered[0], second, frame.width, frame.height)
-                if (ordered.isEmpty() || two) {
-                    Trace.event(
-                        this,
-                        "enroll: picked=none ratio_to_second=" +
-                            (if (ordered.size >= 2) (Vision.area(ordered[0]) / Vision.area(ordered[1])).toString() else "n/a") +
-                            " two=" + two,
-                    )
-                    val why = if (ordered.isEmpty()) {
-                        "لم أجد وجهاً. قرّب الهاتف أو أضف ضوءاً، ثم أعد التسجيل."
-                    } else {
-                        "أرى أكثر من وجه. اجعل وجهاً واحداً في الصورة، ثم أعد التسجيل."
-                    }
+                val ordered = Vision.byScore(frame.faces)
+                if (ordered.isEmpty()) {
+                    Trace.event(this, "enroll: picked=none")
+                    val why = "لم أجد وجهاً. قرّب الهاتف أو أضف ضوءاً، ثم أعد التسجيل."
                     status = why
                     spoken = why
                     Speak.sayTimed(this, why) { }
@@ -1576,8 +1567,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Trace.event(
                     this,
-                    "enroll: picked=area " + Vision.area(ordered[0]) + " ratio_to_second=" +
-                        (if (second != null) Vision.area(ordered[0]) / Vision.area(second) else -1f) +
+                    "enroll: picked=score=" + ordered[0].score + " area=" + Vision.area(ordered[0]) +
                         " faces=" + ordered.size,
                 )
                 vectors.add(ordered[0].embedding)
