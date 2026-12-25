@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
     private var announcedMilestone = 0
     private var downloadedUpdate: File? = null
     private var lastMatchScore = -1f
+    private var lastNoFaceHint = 0L
     private var pendingDelete by mutableStateOf("")
     private val faceTracker = Recognition.Tracker()
     private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
@@ -1500,7 +1501,14 @@ class MainActivity : ComponentActivity() {
         val frame = job?.let { runCatching { it.await() }.getOrNull() } ?: return null
         frameFaces = frame.faces.size
         frameSidecarMs = frame.ms
-        if (frame.faces.isEmpty()) return null
+        if (frame.faces.isEmpty()) {
+            Trace.event(this, "faces: no face found, max_p was in the detector line above")
+            if (System.currentTimeMillis() - lastNoFaceHint > 8000) {
+                lastNoFaceHint = System.currentTimeMillis()
+                Speak.sayNext(this, "ما شفت وجه. قرّب الهاتف أو أضف ضوءاً.")
+            }
+            return null
+        }
         val people = withContext(Dispatchers.IO) { Recognition.people(this@MainActivity) }
         if (people.isEmpty()) return null
         val match = Recognition.bestMatch(
@@ -1621,10 +1629,22 @@ class MainActivity : ComponentActivity() {
         describeLock.withLock {
             val imageCapture = cameraFor() ?: return@withLock
             val vectors = ArrayList<FloatArray>()
-            for (round in 1..3) {
-                status = "صورة " + round + " من ثلاث. انظر إلى الكاميرا"
+            var retake = false
+            val guide = listOf(
+                "انظر إلى الكاميرا مباشرة",
+                "قرّب الهاتف قليلاً",
+                "ارفع الهاتف إلى مستوى وجهك",
+                "لف رأسك قليلاً إلى اليمين",
+                "لف رأسك قليلاً إلى اليسار",
+                "الصورة الأخيرة، انظر إلى الكاميرا",
+            )
+            var slot = 0
+            var tries = 0
+            while (slot < guide.size) {
+                val round = slot + 1
+                status = "صورة " + round + " من " + guide.size + ". " + guide[slot]
                 Speak.sayTimed(this, status) { }
-                delay(1200)
+                delay(1400)
                 val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
                     Trace.event(this, "enroll: capture failed " + failure.javaClass.simpleName + ": " + (failure.message ?: "").take(80))
                     null
@@ -1642,18 +1662,46 @@ class MainActivity : ComponentActivity() {
                 Trace.event(this, "enroll: round=" + round + " faces=" + frame.faces.size + " sidecar=" + frame.ms + "ms")
                 val ordered = Vision.byScore(frame.faces)
                 if (ordered.isEmpty()) {
-                    Trace.event(this, "enroll: picked=none")
+                    Trace.event(this, "enroll: picked=none photo=" + round)
                     val why = "لم أجد وجهاً. قرّب الهاتف أو أضف ضوءاً، ثم أعد التسجيل."
                     status = why
                     spoken = why
                     Speak.sayTimed(this, why) { }
                     return@withLock
                 }
+                val face = ordered[0]
+                val area = Vision.area(face)
+                val frameArea = (frame.width.toFloat() * frame.height.toFloat()).coerceAtLeast(1f)
+                val share = area / frameArea
+                val ratio = face.box.width / face.box.height.coerceAtLeast(1f)
+                val previous = vectors.lastOrNull()
+                val duplicate = previous != null && Recognition.cosine(previous, face.embedding) >= 0.97f
                 Trace.event(
                     this,
-                    "enroll: picked=score=" + ordered[0].score + " area=" + Vision.area(ordered[0]) +
-                        " faces=" + ordered.size,
+                    "enroll: picked=score=" + face.score + " area=" + area + " share=" + share +
+                        " ratio=" + ratio + " duplicate=" + duplicate + " faces=" + ordered.size +
+                        " photo=" + round,
                 )
+                if (share < 0.06f || ratio < 0.6f || ratio > 1.45f || duplicate) {
+                    val why = when {
+                        duplicate -> "هذه تشبه الصورة السابقة. لف رأسك قليلاً ثم أعدها."
+                        share < 0.06f -> "الوجه بعيد في الصورة. قرّب الهاتف ثم أعدها."
+                        else -> "الوجه مائل في الصورة. انظر إلى الكاميرا مباشرة ثم أعدها."
+                    }
+                    Trace.event(this, "enroll: rejected photo=" + round + " try=" + (tries + 1) + " reason=" + why)
+                    status = why
+                    spoken = why
+                    Speak.sayTimed(this, why) { }
+                    tries++
+                    // Two attempts per slot, then move on: he cannot see the frame, and an endless
+                    // retry is worse than a photo that is merely not perfect.
+                    if (tries >= 2) {
+                        vectors.add(face.embedding)
+                        slot++
+                        tries = 0
+                    }
+                    continue
+                }
                 // He cannot see that someone else is in the room. If the detector found more than
                 // one face, say which one was taken.
                 if (ordered.size >= 2) {
@@ -1661,7 +1709,9 @@ class MainActivity : ComponentActivity() {
                     status = note
                     Speak.sayNext(this, note)
                 }
-                vectors.add(ordered[0].embedding)
+                vectors.add(face.embedding)
+                slot++
+                tries = 0
             }
             // Three pictures that disagree are not three views of one face. Ask for the weakest
             // one again before saving, and say why.
@@ -1688,7 +1738,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (vectors.size >= 2) {
-                // His own three photos, compared with each other: this is the number that tells us
+                val perPhoto = ArrayList<String>()
+                for (index in vectors.indices) {
+                    var sum = 0f
+                    for (other in vectors.indices) if (other != index) sum += Recognition.cosine(vectors[index], vectors[other])
+                    perPhoto.add(index.toString() + "=" + (sum / (vectors.size - 1)))
+                }
+                Trace.event(this, "enroll: per-photo agreement " + perPhoto.joinToString(" "))
+                // His own photos, compared with each other: this is the number that tells us
                 // whether the thresholds fit his face and his phone, without any guessing.
                 val pairs = ArrayList<String>()
                 for (first in vectors.indices) {
