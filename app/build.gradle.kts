@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 141
-        versionName = "2.5.1"
+        versionCode = 142
+        versionName = "2.5.2"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -83,6 +83,8 @@ dependencies {
     // Phase 2: the on-device model, in 1.1.70's exact shape, behind a switch that is off.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    // Primary translator: ML Kit on the phone. Marian stays behind the same door as the fallback.
+    implementation("com.google.mlkit:translate:17.0.3")
 
 }
 

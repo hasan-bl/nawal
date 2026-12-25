@@ -34,15 +34,14 @@ object Local {
     // description is and, just as important, what it is not: no preamble, nothing about the
     // photograph, the camera or the image itself.
     private const val SYSTEM_AR =
-        "You describe the scene in one short sentence for a blind person. Say what the thing is and " +
-            "where it is. No preamble, no opening phrase, no mention of a photo, an image, a camera, " +
-            "resolution, quality or taking a picture. Plain everyday words, no brand names."
-    private const val PROMPT_SHORT = "صف ما تراه بجملة واحدة قصيرة، واذكر الجهة."
+        "You describe a scene for a blind person in one short sentence: what it is and where it is. " +
+            "No preamble, no mention of the photo."
+    const val PROMPT_SHORT = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
+    private const val PROMPT_RETRY = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f"
     private const val SYSTEM_AR_DETAILED =
-        "You describe the scene for a blind person in two or three short sentences. Say what the " +
-            "thing is, where it is, how far it is, and the details worth hearing. No preamble, no " +
-            "mention of a photo, an image, a camera or resolution. Plain everyday words."
-    private const val PROMPT_DETAILED = "صف ما تراه في جملتين أو ثلاث، واذكر الجهة والمسافة والتفاصيل المهمة."
+        "You describe a scene for a blind person in two or three short sentences: what it is, where " +
+            "it is, and the details worth hearing. No preamble, no mention of the photo."
+    const val PROMPT_DETAILED = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649 \u0641\u064a \u062c\u0645\u0644\u062a\u064a\u0646\u060c \u0648\u0627\u0630\u0643\u0631 \u0627\u0644\u062c\u0647\u0629."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
     fun detailed(context: android.content.Context): Boolean =
@@ -52,7 +51,7 @@ object Local {
     fun setDetailed(context: android.content.Context, value: Boolean) =
         context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
             .edit().putString("length", if (value) "detailed" else "short").apply()
-    private const val MAX_TOKENS_SHORT = 56
+    private const val MAX_TOKENS_SHORT = 20
     private const val MAX_TOKENS_DETAILED = 96
 
     private var engine: Engine? = null
@@ -144,29 +143,50 @@ object Local {
     }
 
     /** One description. Runs on the calling thread, so callers use Dispatchers.IO. */
-    suspend fun describe(context: Context, jpeg: ByteArray): String {
+    suspend fun describe(context: Context, jpeg: ByteArray, retry: Boolean = false): String {
         val current = load(context) ?: return ""
         val detailed = detailed(context)
         val maxTokens = if (detailed) MAX_TOKENS_DETAILED else MAX_TOKENS_SHORT
-        val prompt = if (detailed) PROMPT_DETAILED else PROMPT_SHORT
+        val prompt = if (retry) PROMPT_RETRY else if (detailed) PROMPT_DETAILED else PROMPT_SHORT
         // 1.1.70: rules in the system instruction, the request as the only user turn, text before
         // the image, no sampler. The token cap follows his choice of length.
         val config = ConversationConfig(
             systemInstruction = Contents.of(if (detailed) SYSTEM_AR_DETAILED else SYSTEM_AR),
             maxOutputToken = maxTokens,
         )
-        Trace.mark(context, "local: length=" + (if (detailed) "detailed" else "short") + " maxTokens=" + maxTokens)
+        // The tensor the model actually gets, not the edge we asked for: decoded from the JPEG.
+        runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+            Trace.mark(context, "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size)
+        }
+        Trace.mark(
+            context,
+            "local: length=" + (if (detailed) "detailed" else "short") + " maxTokens=" + maxTokens +
+                " prompt=" + (if (retry) "retry" else "normal"),
+        )
         val conversation = current.createConversation(config)
         return try {
             val contents = Contents.of(Content.Text(prompt), Content.ImageBytes(jpeg))
             val builder = StringBuilder()
+            val startedAt = System.currentTimeMillis()
+            var firstMs = -1L
+            var chunks = 0
             conversation.sendMessageStream(contents).collect { message ->
+                if (firstMs < 0) firstMs = System.currentTimeMillis() - startedAt
+                chunks++
                 builder.append(
                     message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text },
                 )
             }
             val text = builder.toString().trim()
-            Trace.mark(context, "model: answered chars=" + text.length)
+            val total = System.currentTimeMillis() - startedAt
+            val perChunk = if (chunks > 0) total / chunks else 0L
+            Trace.mark(
+                context,
+                "model: answered chars=" + text.length + " first=" + firstMs + "ms chunks=" + chunks +
+                    " total=" + total + "ms ms/chunk=" + perChunk,
+            )
             text
         } catch (t: Throwable) {
             Trace.mark(context, "model: generation failed " + t.javaClass.simpleName)

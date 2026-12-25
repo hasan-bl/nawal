@@ -98,4 +98,81 @@ class ArabicGuardTest {
         println("TRACE latinShare=" + share)
         assertTrue(share > 0.5)
     }
+
+    @Test
+    fun theNewOpenersAreStrippedToo() {
+        val cases = mapOf(
+            "Main description of the image: A wooden chair in front of you." to "A wooden chair in front of you.",
+            "Description of the image: A black cloth with golden patterns on a table." to "A black cloth with golden patterns on a table.",
+            "Image description: a person sitting on a chair." to "A person sitting on a chair.",
+            "The main subject is a black cloth with golden patterns." to "A black cloth with golden patterns.",
+            "This is a photo of a room with a bed and a window." to "A room with a bed and a window.",
+            "Overall, the room is dim and the chair is empty." to "The room is dim and the chair is empty.",
+        )
+        cases.forEach { (input, expected) ->
+            val english = Arabic.trimIncomplete(Arabic.cleanEnglish(Arabic.stripNoise(input)))
+            println("TRACE EN '" + input + "' -> '" + english + "'")
+            assertEquals(expected, english)
+            assertTrue("usable: " + input, Arabic.usable(english))
+        }
+    }
+
+    @Test
+    fun theArabicMetaPrefixIsCutBeforeSpeaking() {
+        val cases = mapOf(
+            "الوصف الرئيسي للصورة: قماش أسود مع أنماط ذهبية على الطاولة." to "قماش أسود مع أنماط ذهبية على الطاولة",
+            "وصف الصورة: كرسي خشبي أمامك على الجانب الأيمن." to "كرسي خشبي أمامك على الجانب الأيمن",
+            "في الصورة رجل يجلس على كرسي قرب النافذة." to "رجل يجلس على كرسي قرب النافذة",
+            "بشكل عام، الغرفة مظلمة والكرسي فارغ." to "الغرفة مظلمة والكرسي فارغ",
+            "هذه صورة لـ غرفة فيها سرير ونافذة." to "غرفة فيها سرير ونافذة",
+        )
+        cases.forEach { (input, expected) ->
+            val arabic = Arabic.cleanArabic(input)
+            println("TRACE AR '" + input + "' -> '" + arabic + "' speaks=" + Arabic.speaksArabic(arabic))
+            assertEquals(expected, arabic)
+            assertTrue("should be spoken: " + arabic, Arabic.speaksArabic(arabic))
+        }
+    }
+
+    @Test
+    fun halfASentenceIsNotSpoken() {
+        val bad = listOf(
+            "الوصف الرئيسي للصورة:",
+            "في الصورة",
+            "قماش أسود",
+            "قماش أسود على",
+            "الصورة الرئيسية",
+            "...",
+            "قماش قماش قماش",
+        )
+        bad.forEach { sample ->
+            val arabic = Arabic.cleanArabic(sample)
+            println("TRACE AR-BAD '" + sample + "' -> '" + arabic + "' speaks=" + Arabic.speaksArabic(arabic))
+            assertFalse("should not be spoken: " + sample, Arabic.speaksArabic(arabic))
+        }
+    }
+
+    @Test
+    fun anEchoOfTheInstructionIsNotADescription() {
+        val echoes = listOf(
+            "صف ما تراه بجملة واحدة قصيرة، واذكر الجهة.",
+            "صف ما تراه بجملة واحدة قصيرة، واذكر الج",
+            "صف ما أمام المستخدم بالعربية في جملة أو جملتين قصيرتين، واذكر الجهة.",
+            "You describe the scene in one short sentence for a blind person.",
+            "اذكر الجهة والمسافة والتفاصيل المهمة.",
+        )
+        echoes.forEach { sample ->
+            println("TRACE ECHO '" + sample + "' echo=" + Arabic.echoesInstruction(sample))
+            assertTrue("should be an echo: " + sample, Arabic.echoesInstruction(sample))
+        }
+        val real = listOf(
+            "قماش أسود مع أنماط ذهبية على الطاولة أمامك",
+            "كرسي خشبي على يمينك قرب جدار أبيض",
+            "A wooden chair in front of you.",
+        )
+        real.forEach { sample ->
+            println("TRACE ECHO-OK '" + sample + "' echo=" + Arabic.echoesInstruction(sample))
+            assertFalse("not an echo: " + sample, Arabic.echoesInstruction(sample))
+        }
+    }
 }

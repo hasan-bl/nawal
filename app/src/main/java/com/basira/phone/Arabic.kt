@@ -43,6 +43,27 @@ object Arabic {
         "this is a photo of",
         "this is a picture of",
         "it looks like",
+        "main description of the image",
+        "main description of the scene",
+        "main description of",
+        "description of the image",
+        "description of the scene",
+        "description of this image",
+        "image description",
+        "scene description",
+        "photo description",
+        "the main subject is",
+        "the main subject of the image is",
+        "the main object is",
+        "the main focus is",
+        "overall,",
+        "overall",
+        "this is a photo of",
+        "this is a picture of",
+        "this is an image of",
+        "here you can see",
+        "what you see is",
+        "the following is a description of the image",
     )
 
     /** Words that mean the model is talking about the photograph instead of the scene. */
@@ -122,6 +143,8 @@ object Arabic {
         // Leftovers that survive a stripped opener.
         working = working.replace(Regex("^(a |the )?(scene|image|picture|photo)[:]\\s*", RegexOption.IGNORE_CASE), "")
         working = working.replace(Regex("^(there is|there are)\\s+", RegexOption.IGNORE_CASE), "")
+        // Any short label followed by a colon: "Main description of the image: …".
+        working = stripColonLabel(working)
         working = working.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return working.trim()
     }
@@ -278,5 +301,160 @@ object Arabic {
             }
         }
         return out.toString()
+    }
+
+    /** Meta-prefixes the translator itself produces, cut before anything is spoken. */
+    private val ARABIC_META = listOf(
+        "الوصف الرئيسي للصورة",
+        "الوصف الرئيسي للمشهد",
+        "الوصف الرئيسي",
+        "وصف الصورة الرئيسي",
+        "وصف الصورة",
+        "وصف المشهد",
+        "الصورة الرئيسية",
+        "هذه صورة لـ",
+        "هذه صورة ل",
+        "هذه صورة",
+        "هذه الصورة تظهر",
+        "في هذه الصورة",
+        "في الصورة",
+        "على الصورة",
+        "بشكل عام،",
+        "بشكل عام",
+        "عموماً",
+        "عموما",
+        "باختصار",
+        "الصورة تظهر",
+        "الصورة تُظهر",
+        "المشهد يظهر",
+        "المشهد يُظهر",
+        "يمكنك رؤية",
+        "ما تراه هو",
+    )
+
+    /** Function words: on their own they say nothing, so they never count as description. */
+    private val ARABIC_STOP = setOf(
+        "من", "في", "على", "إلى", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "تلك", "التي",
+        "الذي", "الذين", "هو", "هي", "هم", "كان", "كانت", "يوجد", "هناك", "أو", "او", "ثم",
+        "قد", "و", "ب", "ل", "ما", "لا", "أن", "ان", "إن", "اذا", "إذا", "كل", "بعض", "بين",
+        "خلال", "حيث", "كما", "لكن", "بل", "حتى", "عند", "لدى", "نحو", "دون", "سوف", "لم",
+        "لن", "إنه", "انه", "أيضا", "أيضاً", "ايضا", "جدا", "جداً",
+    )
+
+    private val ARABIC_PUNCT = " \t\n،,.؛;:!?\"'«»”“()\u200f\u200e-—•"
+
+    /** A short label ending in a colon adds nothing: "الوصف الرئيسي للصورة: …". */
+    private fun stripColonLabel(text: String): String {
+        val match = Regex("^([^:：.؟!]{2,40})[:：]\\s*(.+)$").find(text) ?: return text
+        val label = match.groupValues[1].trim()
+        val rest = match.groupValues[2].trim()
+        if (rest.isEmpty()) return text
+        if (label.split(Regex("\\s+")).size > 6) return text
+        return rest
+    }
+
+    /**
+     * The Arabic sentence as he should hear it: meta-prefixes and colon labels cut off, dangling
+     * connectors dropped, stray punctuation trimmed.
+     */
+    fun cleanArabic(text: String): String {
+        var working = text.trim()
+        if (working.isEmpty()) return ""
+        var guard = 0
+        while (guard++ < 6) {
+            val before = working
+            working = working.trim().trimStart(*ARABIC_PUNCT.toCharArray())
+            working = stripColonLabel(working)
+            for (prefix in ARABIC_META.sortedByDescending { it.length }) {
+                if (working.startsWith(prefix)) {
+                    working = working.substring(prefix.length).trimStart(*ARABIC_PUNCT.toCharArray())
+                    break
+                }
+            }
+            // A dangling connector at the end means the sentence was cut: drop it.
+            val words = working.split(Regex("\\s+")).filter { it.isNotBlank() }.toMutableList()
+            while (words.size > 1 && words.last().trim(*ARABIC_PUNCT.toCharArray()) in ARABIC_STOP) {
+                words.removeAt(words.size - 1)
+            }
+            working = words.joinToString(" ")
+            working = working.replace(Regex("\\s+"), " ")
+            if (working == before) break
+        }
+        working = working.trim().trimEnd(*ARABIC_PUNCT.toCharArray())
+        return working.trim()
+    }
+
+    /** True when what is left is worth speaking: real Arabic, at least three meaningful words. */
+    fun speaksArabic(text: String): Boolean {
+        val working = text.trim()
+        if (working.isEmpty()) return false
+        if (working.none { it.isLetter() }) return false
+        val letters = working.count { it in ARABIC_LETTERS }
+        if (letters < 8) return false
+        if (latinShare(working) > 0.4) return false
+        if (Regex("(.)\\1{3,}").containsMatchIn(working)) return false
+        val words = working.split(Regex("[\\s\\p{P}]+")).filter { it.isNotBlank() }
+        if (words.size < 3) return false
+        val meaningful = words.filter { it !in ARABIC_STOP && it.length >= 2 }
+        if (meaningful.size < 3) return false
+        if (words.last() in ARABIC_STOP) return false
+        var run = 1
+        for (index in 1 until words.size) {
+            if (words[index] == words[index - 1]) {
+                run++
+                if (run >= 3) return false
+            } else run = 1
+        }
+        return true
+    }
+
+    /** Arabic letters without the marks that make comparison brittle. */
+    private fun normalizeArabic(text: String): String {
+        val out = StringBuilder()
+        for (c in text) {
+            when {
+                c in '\u064B'..'\u0652' || c == '\u0640' -> {}
+                c == 'أ' || c == 'إ' || c == 'آ' -> out.append('ا')
+                c == 'ى' -> out.append('ي')
+                c == 'ة' -> out.append('ه')
+                c.isLetter() || c.isDigit() -> out.append(c.lowercaseChar())
+                else -> out.append(' ')
+            }
+        }
+        return out.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** Phrases from our own instruction that must never be spoken back to him. */
+    private val INSTRUCTION_MARKERS = listOf(
+        "صف ما تراه", "صف ما تري", "صف ما امام", "اذكر الجهه", "جمله واحده", "جملتين", "بجمله قصيره",
+        "اذكر المسافه", "التفاصيل المهمه", "صف ما امام المستخدم",
+    )
+
+    private val ENGLISH_INSTRUCTION_MARKERS = listOf(
+        "you describe the scene", "describe the scene in one short sentence", "no preamble",
+        "for a blind person", "plain everyday words",
+    )
+
+    /**
+     * True when the answer is our own instruction coming back. The small model does this under
+     * pressure, and the text is worthless: it must never be translated or spoken.
+     */
+    fun echoesInstruction(text: String): Boolean {
+        val working = text.trim()
+        if (working.isEmpty()) return false
+        val lower = working.lowercase()
+        if (ENGLISH_INSTRUCTION_MARKERS.any { lower.contains(it) }) return true
+        val norm = normalizeArabic(working)
+        if (norm.isBlank()) return false
+        if (INSTRUCTION_MARKERS.any { norm.contains(it) }) return true
+        val words = norm.split(" ").filter { it.isNotBlank() }
+        val instruction = normalizeArabic(Local.PROMPT_SHORT + " " + Local.PROMPT_DETAILED)
+        val instructionWords = instruction.split(" ").filter { it.length >= 2 }.toSet()
+        if (words.size >= 3 && instructionWords.isNotEmpty()) {
+            val overlap = words.count { it in instructionWords }
+            if (overlap.toDouble() / words.size >= 0.6) return true
+        }
+        if (words.size <= 10 && (words.first() == "صف" || words.first() == "اذكر")) return true
+        return false
     }
 }

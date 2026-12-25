@@ -76,6 +76,9 @@ class MainActivity : ComponentActivity() {
     private var frameError = ""
     private var frameLength = "short"
     private var frameEdge = 0
+    private var frameRaw = ""
+    private var frameEnglish = ""
+    private var frameArabic = ""
     private var spoken by mutableStateOf("")
     private var rateWarned = false
     private var loop: Job? = null
@@ -584,6 +587,7 @@ class MainActivity : ComponentActivity() {
                             val started = System.currentTimeMillis()
                             runCatching { Local.load(this@MainActivity) }
                             runCatching { Translator.warm(this@MainActivity) }
+                            runCatching { Translation.prepare(this@MainActivity) }
                             Trace.mark(this@MainActivity, "warm: done ms=" + (System.currentTimeMillis() - started))
                         }
                     }
@@ -602,6 +606,9 @@ class MainActivity : ComponentActivity() {
         frameModelMs = 0L
         frameTranslateMs = 0L
         frameChars = 0
+        frameRaw = ""
+        frameEnglish = ""
+        frameArabic = ""
         frameStage = "ok"
         frameError = ""
         frameLength = if (Local.detailed(this)) "detailed" else "short"
@@ -678,8 +685,17 @@ class MainActivity : ComponentActivity() {
             if (Local.ready(this) && Translation.isReady(this)) {
                 Trace.mark(this, "describe: local path")
                 val modelStartedAt = System.currentTimeMillis()
-                val rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
-                val modelMs = System.currentTimeMillis() - modelStartedAt
+                var rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
+                var modelMs = System.currentTimeMillis() - modelStartedAt
+                // The model sometimes answers with our own instruction. That is a failed frame;
+                // it gets one retry with a shorter question, then the honest line instead.
+                if (Arabic.echoesInstruction(rawEnglish)) {
+                    Trace.mark(this@MainActivity, "local: echo of the instruction, retrying")
+                    val retryStartedAt = System.currentTimeMillis()
+                    rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes, retry = true) }
+                    modelMs += System.currentTimeMillis() - retryStartedAt
+                }
+                frameRaw = rawEnglish
                 frameModelMs = modelMs
                 Trace.mark(this@MainActivity, "local: model done ms=" + modelMs + " chars=" + rawEnglish.length)
                 // Strip the noise, cut the preamble out of the sentence, keep the description.
@@ -688,6 +704,7 @@ class MainActivity : ComponentActivity() {
                 val english = Arabic.trimIncomplete(
                     if (Local.detailed(this)) cleaned else Arabic.firstSentence(cleaned),
                 )
+                frameEnglish = english
                 Trace.mark(this, "local: after filter chars=" + english.length)
                 if (!Arabic.usable(english)) {
                     frameStage = "gate"
@@ -729,6 +746,7 @@ class MainActivity : ComponentActivity() {
                         return ""
                     }
                     text = Arabic.arabize(arabic)
+                    frameArabic = Arabic.cleanArabic(text)
                 }
             } else {
                 Trace.mark(this@MainActivity, "describe: local on but files missing")
@@ -739,9 +757,33 @@ class MainActivity : ComponentActivity() {
         if (text.isBlank()) {
             Trace.mark(this, "describe: worker path")
             text = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
+            frameArabic = Arabic.cleanArabic(text)
         }
-        return text.trim()
+        // The Arabic side gets the same treatment: meta-prefixes off, then judged on what remains.
+        val finalText = Arabic.cleanArabic(Arabic.arabize(text.trim()))
+        frameArabic = finalText
+        if (Arabic.echoesInstruction(finalText)) {
+            frameStage = "gate"
+            frameError = "echo of the instruction"
+            reportFrame()
+            status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
+            spoken = status
+            return ""
+        }
+        if (!Arabic.speaksArabic(finalText)) {
+            frameStage = "gate"
+            frameError = "arabic unusable: " + finalText.take(60)
+            reportFrame()
+            status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
+            spoken = status
+            return ""
+        }
+        return finalText
     }
+
+    /** One trace field, flat and short: the raw sentence and the final one, 120 chars each. */
+    private fun clip(text: String): String =
+        text.replace(Regex("[\\r\\n\\t]+"), " ").replace("\"", "'").trim().take(120)
 
     /** One line per frame, posted: the split that tells us what to optimise. */
     private fun reportFrame() {
@@ -750,6 +792,8 @@ class MainActivity : ComponentActivity() {
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge + " cache=" + Translator.cacheHits + "/" + (Translator.cacheHits + Translator.cacheMisses) +
+                " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
+                "\" arabic=\"" + clip(frameArabic) + "\"" +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError),
         )
     }
