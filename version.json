@@ -1,8 +1,8 @@
 {
-  "versionCode": 150,
-  "versionName": "2.6.2",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.2/Nawal-2.6.2.apk",
-  "size": 62690831,
-  "sha256": "907f78ef9bd4885e5471f7db174c27bdd27c213e13de9e31ca388e4e7e514b4d",
-  "notes": "صوت عصبي عربي على الجهاز، صوت أندرويد احتياطاً، زرّا سرعة، وتنزيل الصوت بشريط تقدم."
+  "versionCode": 151,
+  "versionName": "2.6.3",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.3/Nawal-2.6.3.apk",
+  "size": 62696511,
+  "sha256": "1d5920f708fbeb95fe3158146ad061d491abd91ff75c295d631473483e672bf4",
+  "notes": "الصوت المتقطع: انتظار انتهاء النطق، صوت واحد في المرة، وتسجيل المعدل والصيغة والمدد."
 }
