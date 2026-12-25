@@ -1,8 +1,8 @@
 {
-  "versionCode": 157,
-  "versionName": "2.7.2",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.2/Nawal-2.7.2.apk",
-  "size": 77692565,
-  "sha256": "f323a79f94690f7cc2993fcb8cccb6607670138264018e283eab72593ab2565c",
-  "notes": "صوت مستقل للتطبيق بمستوى 0-200%، مطفأ افتراضياً، ويرجع للنطق المباشر عند أي تعثر."
+  "versionCode": 158,
+  "versionName": "2.7.3",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.3/Nawal-2.7.3.apk",
+  "size": 69442326,
+  "sha256": "84e459ac2281e11734e97274ca7da8a2c978a2b0ba54573fc0117da147503139",
+  "notes": "إصلاح التوقف عند تسجيل شخص، شاشات قابلة للتمرير فلا تختفي الأزرار، قائمة الأصوات تعود، ونطق أطول مهلة. الاسم صار إِبْصَار."
 }
