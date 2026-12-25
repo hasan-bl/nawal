@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
     private var peopleVersion by mutableStateOf(0)
     private var warnedFour = false
     private var announcedMilestone = 0
+    private var downloadedUpdate: File? = null
     private var pendingDelete by mutableStateOf("")
     private val faceTracker = Recognition.Tracker()
     private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
@@ -584,9 +585,18 @@ class MainActivity : ComponentActivity() {
             downloadProgress = -1f
             Trace.event(context, "update: download ok=" + ok)
             if (!ok) {
-                status = "تعذّر تنزيل التحديث. أعد المحاولة، وسيكمل من حيث توقف."
+                val size = if (target.isFile) target.length() else -1L
+                Trace.event(context, "update: download failed size=" + size + " expected=" + info.size)
+                status = if (size > 0 && size != info.size) {
+                    "نزل من التحديث " + size + " بايت بدل " + info.size + ". أعد المحاولة."
+                } else {
+                    "تعذّر تنزيل التحديث. أعد المحاولة، وسيكمل من حيث توقف."
+                }
+                spoken = status
+                Speak.sayTimed(context, status) { }
                 return@launch
             }
+            downloadedUpdate = target
             status = "التحديث جاهز. أكمل التركيب من النافذة التي ستظهر."
             installApk(context, target)
         }
@@ -594,15 +604,50 @@ class MainActivity : ComponentActivity() {
 
     /** Hands the APK to the system installer. The system asks him to confirm; the app never installs by itself. */
     private fun installApk(context: android.content.Context, file: File) {
+        val manager = context.packageManager
+        // The commonest silent failure on Android 8 and later: the app may open an installer only
+        // if it is allowed to install apps, and nothing happens at all until that is switched on.
+        if (!manager.canRequestPackageInstalls()) {
+            Trace.event(context, "update: install blocked, install-unknown-apps is off")
+            val line = "التثبيت يحتاج إذناً واحداً: اسمح لإبصار بتثبيت التطبيقات، ثم اضغط نزّل التحديث مرة أخرى."
+            status = line
+            spoken = line
+            Speak.sayTimed(context, line) { }
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:" + context.packageName),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
         runCatching {
             val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val target = manager.resolveActivity(intent, 0)
+            Trace.event(
+                context,
+                "update: install intent target=" + (target?.activityInfo?.name ?: "none") +
+                    " size=" + file.length() + " uri=" + uri,
+            )
+            if (target == null) {
+                val line = "لا يوجد مثبّت على الهاتف يفتح ملف التحديث."
+                status = line
+                spoken = line
+                Speak.sayTimed(context, line) { }
+                return@runCatching
+            }
             context.startActivity(intent)
         }.onFailure { failure ->
-            Trace.event(context, "update: install failed " + failure.javaClass.simpleName)
-            status = "نزّل التحديث، لكن تعذّر فتح المثبّت. افتحه من مدير الملفات."
+            Trace.event(context, "update: install failed " + failure.javaClass.name + ": " + (failure.message ?: ""))
+            val line = "نزّل التحديث، لكن تعذّر فتح المثبّت. افتحه من مدير الملفات."
+            status = line
+            spoken = line
+            Speak.sayTimed(context, line) { }
         }
     }
 
@@ -618,6 +663,16 @@ class MainActivity : ComponentActivity() {
                     onClick = { startUpdateDownload(context) },
                     modifier = Modifier.fillMaxWidth().height(64.dp),
                 ) { Text("نزّل التحديث", fontSize = 20.sp) }
+            }
+            val ready = downloadedUpdate
+            if (ready != null && ready.isFile) {
+                Button(
+                    onClick = {
+                        Trace.event(context, "press: install-again")
+                        installApk(context, ready)
+                    },
+                    modifier = Modifier.fillMaxWidth().height(64.dp),
+                ) { Text("افتح المثبّت مرة أخرى", fontSize = 20.sp) }
             }
             Button(
                 onClick = { checkUpdate(context) },
