@@ -1,8 +1,8 @@
 {
-  "versionCode": 164,
-  "versionName": "2.7.9",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.9/Nawal-2.7.9.apk",
-  "size": 70540202,
-  "sha256": "005d75df51572f3087691e8d69b3f1f910991feca98ca39912844855250c87f0",
-  "notes": "كاشف وجوه بعيد المدى: صندوق واحد لكل وجه بدل عدة صناديق، وإشارة صوتية عند تسجيل الأكبر من عدة وجوه."
+  "versionCode": 165,
+  "versionName": "2.8.0",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.0/Nawal-2.8.0.apk",
+  "size": 70556642,
+  "sha256": "1d0559e418ee9395e7d26c092dac9d21c9206c5b92c42ddb34991f2edb728089",
+  "notes": "سرعة النطق حتى 3.0 وزر مطابقة جيشو، تهيئة المحرك عند البدء، نطق فور جهوز الوصف، مطابقة على أقصى قالب مع عتبات قابلة للتعديل، وتحذير عند صور تسجيل متباينة، ونغمة واهتزاز عند التعرف."
 }
