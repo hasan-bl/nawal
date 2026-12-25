@@ -1,8 +1,8 @@
 {
-  "versionCode": 152,
-  "versionName": "2.6.4",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.4/Nawal-2.6.4.apk",
-  "size": 62695067,
-  "sha256": "cfd54cace97bedc7625a0760ad93ed1e38c5807ad2d47cc2b0babc6232e1ae27",
-  "notes": "تسوية مستوى الصوت إلى 90 بالمئة بلا قص، وزر واحد لمسار الصوت افتراضيه الوسائط."
+  "versionCode": 153,
+  "versionName": "2.6.5",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.5/Nawal-2.6.5.apk",
+  "size": 55163834,
+  "sha256": "d75562aac8d78b0373432d22ad47eef8417261bf1c7d88a537f34f3642117b32",
+  "notes": "إزالة الصوت العصبي وملفاته، دقة 192 افتراضياً، وإزالة أدوات القياس."
 }
