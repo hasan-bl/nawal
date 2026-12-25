@@ -285,6 +285,7 @@ object Speak {
     private var tts: TextToSpeech? = null
     private var boundEngine: String? = null
     @Volatile private var ready = false
+    @Volatile private var languageSet = false
 
     /** True while a sentence is being spoken, so a progress number never talks over it. */
     @Volatile var speaking = false
@@ -381,7 +382,7 @@ object Speak {
 
     fun start(context: Context) {
         if (tts != null) return
-        val chosen = engine(context)
+        val chosen = validEngine(context)
         boundEngine = chosen
         val listener = TextToSpeech.OnInitListener { status ->
             ready = status == TextToSpeech.SUCCESS
@@ -426,11 +427,52 @@ object Speak {
         tts = if (chosen != null) TextToSpeech(context.applicationContext, listener, chosen) else TextToSpeech(context.applicationContext, listener)
     }
 
+    /**
+     * The engine he picked, but only if it is still installed and is not one that cannot speak.
+     * A saved package name outlives the app that owned it, and binding to a dead engine is silence.
+     */
+    fun validEngine(context: Context): String? {
+        val chosen = engine(context) ?: return null
+        if (chosen == context.packageName || chosen == "com.basira.voice") {
+            Trace.event(context, "voice: dropping engine " + chosen)
+            setEngine(context, null)
+            return null
+        }
+        val installed = runCatching {
+            context.packageManager.getPackageInfo(chosen, 0) != null
+        }.getOrDefault(false)
+        if (!installed) {
+            Trace.event(context, "voice: engine not installed " + chosen)
+            setEngine(context, null)
+            return null
+        }
+        return chosen
+    }
+
+    /** Throws away a dead binding and starts again on the phone's default engine. */
+    fun resetToDefault(context: Context) {
+        runCatching { tts?.shutdown() }
+        tts = null
+        boundEngine = null
+        ready = false
+        languageSet = false
+        setEngine(context, null)
+        setVoice(context, null)
+        Trace.event(context, "voice: reset to the default engine")
+        startDefault(context)
+    }
+
     private fun startDefault(context: Context) {
         if (tts != null) return
         tts = TextToSpeech(context.applicationContext) { status ->
             ready = status == TextToSpeech.SUCCESS
-            runCatching { tts?.language = Locale("ar") }
+            Trace.event(context, "voice: default init status=" + status)
+            runCatching {
+                tts?.language = Locale("ar")
+                languageSet = true
+                tts?.setSpeechRate(rate(context))
+                tts?.setAudioAttributes(attributes(stream(context)))
+            }
         }
     }
 
@@ -454,10 +496,41 @@ object Speak {
         if (text.isBlank()) return
         runCatching {
             if (tts == null) start(context)
+            if (!languageSet) {
+                runCatching { tts?.language = Locale("ar") }
+                languageSet = true
+            }
             val id = "nawal-t-" + System.currentTimeMillis()
             finishedCallbacks[id] = onSpoken
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            Trace.mark(context, "speak: try engine=" + (boundEngine ?: "default") + " chars=" + text.length)
+            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            if (result != TextToSpeech.SUCCESS) {
+                Trace.event(context, "voice: speak refused code=" + result)
+                onSpoken(0L)
+            } else {
+                watchSpeech(context, text, id, onSpoken)
+            }
         }.onFailure { onSpoken(0L) }
+    }
+
+    /**
+     * If nothing starts speaking within two seconds, the engine is dead even though it said it was
+     * ready: fall back to the phone's own engine and speak once more. Silence is never the answer.
+     */
+    private fun watchSpeech(context: Context, text: String, id: String, onSpoken: (Long) -> Unit) {
+        val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
+        watchdog.postDelayed({
+            if (utteranceStart.containsKey(id)) return@postDelayed
+            finishedCallbacks.remove(id)
+            Trace.event(context, "voice: nothing started, retrying on the default engine")
+            resetToDefault(context)
+            val retryId = "nawal-r-" + System.currentTimeMillis()
+            finishedCallbacks[retryId] = onSpoken
+            runCatching {
+                tts?.setSpeechRate(rate(context))
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, retryId)
+            }
+        }, 2000)
     }
 }
 
