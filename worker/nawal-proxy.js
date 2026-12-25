@@ -580,63 +580,42 @@ function fileError(message, status) {
   });
 }
 
-async function latestVersion(env) {
-  const cacheKey = new Request("https://nawal-proxy.internal/latest-version");
+/**
+ * The newest version, read straight from the repo. One source of truth: version.json in
+ * hasan-bl/nawal. No edge cache, no release-API tag parsing, and no fallback to KNOWN:
+ * an update check must never invent an older release. On any doubt this returns null and
+ * the caller answers 502, which the app shows as "could not check".
+ */
+async function repoLatest(env) {
+  let res;
   try {
-    const hit = await caches.default.match(cacheKey);
-    if (hit) {
-      const cached = (await hit.text()).trim();
-      if (VERSION_RE.test(cached)) return cached;
-    }
-  } catch (error) {
-    // cache unavailable: carry on
-  }
-
-  const remember = async (version) => {
-    try {
-      await caches.default.put(
-        cacheKey,
-        new Response(version, { headers: { "cache-control": "max-age=300" } }),
-      );
-    } catch (error) {
-      // ignore cache write failures
-    }
-    return version;
-  };
-
-  // 1) The release page redirect is the cheapest reliable source and has no API rate limit.
-  try {
-    const r = await fetch(`https://github.com/${REPO}/releases/latest`, {
-      redirect: "manual",
-      headers: { "user-agent": "nawal-proxy" },
+    res = await fetch(`https://raw.githubusercontent.com/${REPO}/main/version.json`, {
+      headers: {
+        "cache-control": "no-cache",
+        "pragma": "no-cache",
+        "user-agent": "nawal-proxy",
+      },
+      cf: { cacheTtl: 0, cacheEverything: false },
     });
-    const location = r.headers.get("location") || "";
-    const match = location.match(/\/releases\/tag\/v([0-9][0-9.]*)$/);
-    if (match && VERSION_RE.test(match[1])) return await remember(match[1]);
   } catch (error) {
-    // fall through
+    return null;
   }
-
-  // 2) The releases API.
+  if (!res.ok) return null;
+  let src;
   try {
-    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-      headers: { accept: "application/vnd.github+json", "user-agent": "nawal-proxy" },
-      redirect: "follow",
-    });
-    if (r.ok) {
-      const j = await r.json();
-      const tag = String(j && j.tag_name ? j.tag_name : "").replace(/^v/, "");
-      if (VERSION_RE.test(tag)) return await remember(tag);
-    }
+    src = await res.json();
   } catch (error) {
-    // fall through
+    return null;
   }
-
-  // 3) Configured fallback.
-  const fallback = String(env.LATEST_VERSION || "").trim();
-  if (VERSION_RE.test(fallback)) return fallback;
-  const known = Object.keys(KNOWN).sort(compareVersions);
-  return known.length ? known[known.length - 1] : "";
+  const version = String(src.versionName || src.version || "").trim();
+  const code = Number(src.versionCode);
+  const size = Number(src.size);
+  const sha256 = String(src.sha256 || "").trim().toLowerCase();
+  if (!VERSION_RE.test(version)) return null;
+  if (!Number.isFinite(code) || code <= 0) return null;
+  if (!Number.isFinite(size) || size <= 0) return null;
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+  return { version, code, size, sha256 };
 }
 
 function compareVersions(a, b) {
@@ -649,6 +628,7 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/** Describes one named version (KNOWN first, then the repo). Never used to pick "latest". */
 async function releaseMetadata(version) {
   const known = KNOWN[version];
   if (known) return { code: known.code, size: known.size, sha256: known.sha256 };
@@ -678,8 +658,9 @@ async function serveApk(request, env, url) {
   const name = url.pathname.slice("/nawal/".length);
   let version = "";
   if (name === "latest.apk") {
-    version = await latestVersion(env);
-    if (!version) return fileError("تعذّر معرفة أحدث إصدار الآن. جرّب بعد قليل.", 502);
+    const latest = await repoLatest(env);
+    if (!latest) return fileError("تعذّر معرفة أحدث إصدار الآن. جرّب بعد قليل.", 502);
+    version = latest.version;
   } else {
     const match = name.match(APK_NAME_RE);
     if (!match) return fileError("الملف المطلوب غير موجود.", 404);
@@ -712,7 +693,7 @@ async function serveApk(request, env, url) {
   out.set("content-disposition", `attachment; filename="Nawal-${version}.apk"`);
   out.set(
     "cache-control",
-    name === "latest.apk" ? "public, max-age=300" : "public, max-age=31536000, immutable",
+    name === "latest.apk" ? "public, max-age=60" : "public, max-age=31536000, immutable",
   );
 
   return new Response(request.method === "HEAD" ? null : upstream.body, {
@@ -723,33 +704,21 @@ async function serveApk(request, env, url) {
 
 async function serveVersionJson(request, env) {
   const origin = new URL(request.url).origin;
-  const latest = await latestVersion(env);
+  const latest = await repoLatest(env);
   if (!latest) return fileError("تعذّر معرفة أحدث إصدار الآن. جرّب بعد قليل.", 502);
 
-  let meta = await releaseMetadata(latest);
-  let version = latest;
-  if (!meta) {
-    // No trustworthy metadata for the newest tag: serve the newest release we can describe fully.
-    const known = Object.keys(KNOWN).sort(compareVersions).reverse();
-    const fallbackVersion = known.find((v) => KNOWN[v].sha256);
-    if (!fallbackVersion) return fileError("معلومات الإصدار غير متاحة الآن.", 502);
-    version = fallbackVersion;
-    meta = await releaseMetadata(version);
-    if (!meta) return fileError("معلومات الإصدار غير متاحة الآن.", 502);
-  }
-
   const payload = {
-    versionCode: meta.code,
-    versionName: version,
-    url: `${origin}/nawal/Nawal-${version}.apk`,
-    size: meta.size,
-    sha256: meta.sha256,
+    versionCode: latest.code,
+    versionName: latest.version,
+    url: `${origin}/nawal/Nawal-${latest.version}.apk`,
+    size: latest.size,
+    sha256: latest.sha256,
   };
   return new Response(JSON.stringify(payload), {
     status: 200,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "public, max-age=120",
+      "cache-control": "no-store",
     },
   });
 }
