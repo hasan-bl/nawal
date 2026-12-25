@@ -1,8 +1,8 @@
 {
-  "versionCode": 147,
-  "versionName": "2.5.7",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.7/Nawal-2.5.7.apk",
-  "size": 55155086,
-  "sha256": "c3309398835cec1290c58c46933626e89e7ec686ba1d282af33befb6a1f0d655",
-  "notes": "الرجوع يعود خطوة، إزالة اختيار المعالج، رفض بقايا التمهيد، أدنى مدة 6 ثوانٍ."
+  "versionCode": 148,
+  "versionName": "2.6.0",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.0/Nawal-2.6.0.apk",
+  "size": 55165674,
+  "sha256": "2ea24ada944bd80782e98d2d0120709e9679616a518a40a5c51d2c279c9e00fc",
+  "notes": "نموذج أسرع LFM2.5-VL-450M كخيار، تنزيله من شاشة التنزيلات، وتنبيه أن المفصل أبطأ من الوصف المستمر."
 }
