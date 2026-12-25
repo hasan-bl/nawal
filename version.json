@@ -1,8 +1,8 @@
 {
-  "versionCode": 166,
-  "versionName": "2.8.1",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.1/Nawal-2.8.1.apk",
-  "size": 70560278,
-  "sha256": "b2f07398001e4ddcfea4c0cf502ba70077056c3fb896badc40dcf192f4479758",
-  "notes": "إخفاء النصوص عن قارئ الشاشة صار خياراً، والافتراضي مقفول: جيشو يقرأ الحالة والوصف مع الأزرار."
+  "versionCode": 167,
+  "versionName": "2.8.2",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.2/Nawal-2.8.2.apk",
+  "size": 70564538,
+  "sha256": "3890ee14cda87d316fdffd82bf97dec9e2aa2860757fd9d2248906fc04deca81",
+  "notes": "تسجيل الوجه بست صور مع توجيه صوتي بين كل صورة، ورفض الصورة البعيدة أو المائلة أو المكررة مع طلب إعادة، ودرجة اتفاق كل صورة في السجل."
 }
