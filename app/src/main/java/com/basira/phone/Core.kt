@@ -393,11 +393,21 @@ object Speak {
     }
 
     /** The voices of one engine, Arabic first. Needs a live engine, so it is done on demand. */
-    fun voices(context: Context, packageName: String): List<android.speech.tts.Voice> {
-        val instance = runCatching { TextToSpeech(context.applicationContext, null, packageName) }.getOrNull() ?: return emptyList()
-        val list: List<android.speech.tts.Voice> = runCatching { instance.voices?.toList() ?: emptyList<android.speech.tts.Voice>() }
-            .getOrDefault(emptyList())
+    fun voices(context: Context, packageName: String?): List<android.speech.tts.Voice> {
+        // The engine answers with its voices only after it has initialised. Reading them straight
+        // after construction is what made the list look empty on his phone.
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val instance = runCatching {
+            TextToSpeech(context.applicationContext, { _ -> latch.countDown() }, packageName)
+        }.getOrNull() ?: return emptyList()
+        latch.await(4, java.util.concurrent.TimeUnit.SECONDS)
+        val list: List<android.speech.tts.Voice> =
+            runCatching { instance.voices?.toList() ?: emptyList<android.speech.tts.Voice>() }
+                .getOrDefault(emptyList())
         runCatching { instance.shutdown() }
+        if (list.isEmpty()) {
+            Trace.event(context, "voice: engine " + (packageName ?: "default") + " returned no voices")
+        }
         return list.filter { it.locale.language == "ar" }.sortedBy { it.name } + list.filter { it.locale.language != "ar" }
     }
 
@@ -590,23 +600,32 @@ object Speak {
     }
 
     /**
-     * If nothing starts speaking within two seconds, the engine is dead even though it said it was
-     * ready: fall back to the phone's own engine and speak once more. Silence is never the answer.
+     * A cold engine can accept a sentence and take a few seconds to start it. Two seconds was too
+     * impatient: it dropped the sentence, reset the engine and spoke again, four times in a row in
+     * one session. Six seconds, one retry on the same engine, and the engine is replaced only if the
+     * retry is refused outright.
      */
     private fun watchSpeech(context: Context, text: String, id: String, onSpoken: (Long) -> Unit) {
         val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
         watchdog.postDelayed({
             if (utteranceStart.containsKey(id)) return@postDelayed
             finishedCallbacks.remove(id)
-            Trace.event(context, "voice: nothing started, retrying on the default engine")
-            resetToDefault(context)
+            if (!finishedCallbacks.containsKey(id)) return@postDelayed
+            Trace.event(context, "voice: nothing started in 6s, speaking again on the same engine")
+            finishedCallbacks.remove(id)
             val retryId = "nawal-r-" + System.currentTimeMillis()
             finishedCallbacks[retryId] = onSpoken
-            runCatching {
+            val retried = runCatching {
                 tts?.setSpeechRate(rate(context))
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, retryId)
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (retried != TextToSpeech.SUCCESS) {
+                finishedCallbacks.remove(retryId)
+                Trace.event(context, "voice: the engine refused the retry, back to the default engine")
+                resetToDefault(context)
+                onSpoken(0L)
             }
-        }, 2000)
+        }, 6000)
     }
 }
 

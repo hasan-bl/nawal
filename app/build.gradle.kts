@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 157
-        versionName = "2.7.2"
+        versionCode = 158
+        versionName = "2.7.3"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -94,8 +94,10 @@ dependencies {
     // Primary translator: ML Kit on the phone. Marian stays behind the same door as the fallback.
     implementation("com.google.mlkit:translate:17.0.3")
 
-    // Recognition 2.7.0: face detection and embedding on the phone, nothing leaves the device.
-    implementation("com.google.mediapipe:tasks-vision:1.5.0")
+    // Recognition: face detection and embedding on the phone, nothing leaves the device. Both
+    // models run on the LiteRT interpreter that already ships with the scene model, so the app
+    // carries one native runtime instead of two. MediaPipe's tasks library was removed in 2.7.3:
+    // it aborted the process on the enrol screen, and it cannot be tested without a phone.
 
 }
 

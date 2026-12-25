@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -140,6 +142,8 @@ class MainActivity : ComponentActivity() {
     private var frameName = ""
     private var frameConf = 0f
     private var peopleVersion by mutableStateOf(0)
+    private var warnedFour = false
+    private var announcedMilestone = 0
     private var pendingDelete by mutableStateOf("")
     private val faceTracker = Recognition.Tracker()
     private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
@@ -173,6 +177,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Trace.mark(this, "onCreate")
         A11y.report(this)
+        // If anything ever escapes, the trace carries the class, the message and the top frames,
+        // so the next report says what happened instead of going quiet.
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val frames = error.stackTrace.take(6).joinToString(" <- ") { it.toString() }
+                Trace.event(this, "crash: " + error.javaClass.name + ": " + (error.message ?: "") + " at " + frames)
+                Trace.flushNow(this)
+            }
+            previousHandler?.uncaughtException(thread, error)
+        }
         Speak.start(this)
         setContent {
             MaterialTheme {
@@ -227,13 +242,31 @@ class MainActivity : ComponentActivity() {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AndroidView(
                 factory = { ctx -> PreviewView(ctx).also { previewView = it } },
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().height(180.dp),
             )
-            Text(text = status, color = Color.White, fontSize = 20.sp, modifier = Modifier.silent())
+            Text(
+                text = status,
+                color = Color.White,
+                fontSize = 20.sp,
+                maxLines = 3,
+                modifier = Modifier.silent(),
+            )
             // No live region anywhere in this app. The description is spoken by our own TTS and
             // nothing else is announced by itself: his screen reader reads a line only when he
             // swipes to it, and these two lines are not in its tree at all.
-            Text(text = spoken, color = Color.White, fontSize = 20.sp, modifier = Modifier.silent())
+            Text(
+                text = spoken,
+                color = Color.White,
+                fontSize = 20.sp,
+                maxLines = 3,
+                modifier = Modifier.silent(),
+            )
+            // Thirteen controls do not fit on one phone screen: without this, the last four
+            // (voice, downloads, update, log) sat below the edge and could not be reached at all.
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Button(
                 onClick = {
                     Trace.event(context, "press: describe")
@@ -291,6 +324,13 @@ class MainActivity : ComponentActivity() {
                         .edit().putInt("interval", next).apply()
                     Trace.event(context, "press: interval " + next)
                     status = "صورة كل " + next + " ثوانٍ، أي " + (60 / next) + " صورة في الدقيقة"
+                    if (next == 4 && !warnedFour) {
+                        warnedFour = true
+                        val line = "أربع ثوانٍ قد لا تلحق، فالإطار يأخذ ثلاث إلى أربع. جرّب خمساً أو ستاً."
+                        status = line
+                        Speak.say(context, line)
+                        Trace.event(context, "press: interval 4, warned once")
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
@@ -420,7 +460,33 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("السجل", fontSize = 18.sp) }
+            }
         }
+    }
+
+    /**
+     * One short sentence at each quarter, never a stream of numbers: a percentage read aloud every
+     * second is noise, and it talks over the description.
+     */
+    private fun announceMilestone(context: android.content.Context, fraction: Float, what: String) {
+        val percent = (fraction * 100).toInt()
+        val milestone = when {
+            percent >= 100 -> 100
+            percent >= 75 -> 75
+            percent >= 50 -> 50
+            percent >= 25 -> 25
+            else -> 0
+        }
+        if (milestone <= announcedMilestone) return
+        announcedMilestone = milestone
+        val line = when (milestone) {
+            100 -> what + " اكتمل."
+            75 -> "بقي ربع " + what + "."
+            50 -> "نصف " + what + "."
+            else -> "بدأ " + what + "."
+        }
+        Trace.mark(context, "progress: " + milestone + " " + what)
+        Speak.sayNext(context, line)
     }
 
     /** A bar that fills, with the percentage under it and a value a screen reader can read. */
@@ -477,6 +543,7 @@ class MainActivity : ComponentActivity() {
         busy = "update"
         downloadLabel = "التحديث " + info.versionName
         downloadProgress = 0f
+        announcedMilestone = 0
         status = "أنزّل التحديث"
         lifecycleScope.launch {
             val target = File(context.cacheDir, "Nawal-" + info.versionName + ".apk")
@@ -490,6 +557,7 @@ class MainActivity : ComponentActivity() {
                     sha = info.sha256,
                     progress = { written, total ->
                         downloadProgress = if (total > 0) written.toFloat() / total else 0f
+                        announceMilestone(context, downloadProgress, "تنزيل التحديث")
                     },
                 )
             }
@@ -552,7 +620,10 @@ class MainActivity : ComponentActivity() {
     private fun DownloadsScreen(context: android.content.Context) {
         var refresh by remember { mutableStateOf(0) }
         val translatorReady = Translation.isReady(context)
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text("التنزيلات", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
@@ -571,6 +642,7 @@ class MainActivity : ComponentActivity() {
                         },
                     color = Color.White,
                     fontSize = 18.sp,
+                    modifier = Modifier.silent(),
                 )
                 Button(
                     onClick = {
@@ -585,10 +657,13 @@ class MainActivity : ComponentActivity() {
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) {
+                    // The button is the only thing the reader sees here, so it carries the whole
+                    // state: which model, whether it is here, and what pressing it does.
                     Text(
-                        if (chosen && ready) "النموذج المختار"
-                        else if (ready) "استخدم " + model.label
-                        else "نزّل " + model.label + "، " + mb + " ميغا",
+                        if (chosen && ready) "نموذج " + model.label + "، المختار"
+                        else if (ready) "استخدم نموذج " + model.label
+                        else if (part > 0) "أكمل تنزيل نموذج " + model.label + "، " + mb + " ميغا"
+                        else "تنزيل نموذج " + model.label + "، " + mb + " ميغا",
                         fontSize = 18.sp,
                     )
                 }
@@ -597,11 +672,12 @@ class MainActivity : ComponentActivity() {
                 text = Translation.state(context),
                 color = Color.White,
                 fontSize = 20.sp,
+                modifier = Modifier.silent(),
             )
             Button(
                 onClick = { startTranslatorDownload(context) { refresh++ } },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
-            ) { Text(if (translatorReady) "المترجم جاهز" else "نزّل المترجم مرة واحدة", fontSize = 20.sp) }
+            ) { Text(if (translatorReady) "المترجم جاهز" else "تنزيل المترجم مرة واحدة", fontSize = 20.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -617,8 +693,16 @@ class MainActivity : ComponentActivity() {
         var refresh by remember { mutableStateOf(0) }
         val engines = remember(refresh) { Speak.engines(context) }
         val current = Speak.engine(context)
-        val voices = remember(refresh, current) { current?.let { Speak.voices(context, it) } ?: emptyList() }
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val voices = remember(refresh, current) {
+            val fromChosen = Speak.voices(context, current)
+            // The engine he picked can be gone (an uninstalled engine leaves its package behind).
+            // An empty list is then not "no voices", it is "wrong engine": ask the default one.
+            if (fromChosen.isEmpty() && current != null) Speak.voices(context, null) else fromChosen
+        }
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text("الصوت", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(
                 text = "المحرّك الحالي: " + (engines.firstOrNull { it.first == current }?.second ?: "الافتراضي"),
@@ -800,6 +884,7 @@ class MainActivity : ComponentActivity() {
         busy = "model"
         downloadLabel = "نموذج الوصف"
         downloadProgress = 0f
+        announcedMilestone = 0
         val model = Local.current(context)
         downloadLabel = "نموذج " + model.label
         status = "أبدأ تنزيل نموذج " + model.label + "، " + (model.size / (1024 * 1024)) + " ميغا"
@@ -811,6 +896,7 @@ class MainActivity : ComponentActivity() {
                     onProgress = { line -> speakProgress(context, "النموذج", line) },
                     progress = { written, total ->
                         downloadProgress = if (total > 0) written.toFloat() / total else 0f
+                        announceMilestone(context, downloadProgress, "تنزيل النموذج")
                     },
                 )
             }
@@ -1345,6 +1431,21 @@ class MainActivity : ComponentActivity() {
 
     /** Enrolment: a name he types or dictates, then three photos of one face. */
     private suspend fun enrollPerson(name: String) {
+        try {
+            enrollPersonInner(name)
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            val frames = failure.stackTrace.take(5).joinToString(" <- ") { it.toString() }
+            Trace.event(this, "enroll: failed " + failure.javaClass.name + ": " + (failure.message ?: "") + " at " + frames)
+            Trace.flushNow(this)
+            val line = "تعذّر إكمال التسجيل. لم يُحفظ شيء. أعد المحاولة من الشاشة الرئيسية."
+            status = line
+            spoken = line
+            Speak.sayTimed(this, line) { }
+        }
+    }
+
+    private suspend fun enrollPersonInner(name: String) {
         if (name.isBlank()) {
             status = "اكتب الاسم أولاً، بإملاء جيشو."
             Speak.sayTimed(this, status) { }
@@ -1357,10 +1458,20 @@ class MainActivity : ComponentActivity() {
                 status = "صورة " + round + " من ثلاث. انظر إلى الكاميرا"
                 Speak.sayTimed(this, status) { }
                 delay(1200)
-                val file = runCatching { shoot(imageCapture) }.getOrNull() ?: continue
-                val raw = withContext(Dispatchers.IO) { file.readBytes() }
+                val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
+                    Trace.event(this, "enroll: capture failed " + failure.javaClass.simpleName + ": " + (failure.message ?: "").take(80))
+                    null
+                } ?: continue
+                val raw = runCatching { withContext(Dispatchers.IO) { file.readBytes() } }.getOrElse { failure ->
+                    Trace.event(this, "enroll: read failed " + failure.javaClass.simpleName)
+                    ByteArray(0)
+                }
                 file.delete()
-                val frame = withContext(vision) { Vision.analyse(this@MainActivity, raw) }
+                if (raw.isEmpty()) continue
+                val frame = runCatching { withContext(vision) { Vision.analyse(this@MainActivity, raw) } }.getOrElse { failure ->
+                    Trace.event(this, "enroll: vision failed " + failure.javaClass.name + ": " + (failure.message ?: "").take(80))
+                    Vision.Frame(emptyList(), 0L, "exception")
+                }
                 Trace.event(this, "enroll: round=" + round + " faces=" + frame.faces.size + " sidecar=" + frame.ms + "ms")
                 if (frame.faces.size != 1) {
                     val why = if (frame.faces.isEmpty()) {
@@ -1393,7 +1504,14 @@ class MainActivity : ComponentActivity() {
     private fun PeopleScreen(context: android.content.Context) {
         var typed by remember { mutableStateOf("") }
         val people = remember(peopleVersion) { Recognition.people(context) }
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AndroidView(
+                factory = { ctx -> PreviewView(ctx).also { previewView = it } },
+                modifier = Modifier.fillMaxWidth().height(160.dp),
+            )
             Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             Text(
                 text = "اكتب اسم الشخص في الحقل، بإملاء جيشو، ثم اضغط سجّل. ثلاث صور تكفي، ووجه واحد في كل صورة.",

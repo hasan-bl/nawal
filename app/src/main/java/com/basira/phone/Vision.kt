@@ -8,11 +8,6 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
-import android.graphics.RectF
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.facedetector.FaceDetector
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import java.io.FileInputStream
@@ -20,19 +15,24 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import kotlin.math.atan2
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
  * The visual side of 2.7.0: a face is found, squared up, and turned into 192 numbers, on the phone.
  *
- * Two models, both from the 2.7.0 design: BlazeFace finds a face and its eyes; MobileFaceNet turns
- * an aligned 112x112 crop into a vector. Nothing is written anywhere and no photo is kept.
+ * Two models and one runtime. BlazeFace finds faces and their eyes, MobileFaceNet turns an aligned
+ * 112x112 crop into a vector. Both run on the LiteRT interpreter that already ships with the scene
+ * model, so the app has exactly one native runtime instead of two. Nothing is written anywhere and
+ * no photo is kept.
  *
- * Two things here are not style choices:
- *  - Every MPImage and every result is closed in the same call that opened it. A frame leaks tens of
- *    megabytes of native memory otherwise and the app dies after a few minutes.
- *  - The pixels are normalised as (value - 127.5) / 128 before they reach MobileFaceNet. Fed raw
- *    0..255, every face looks alike and every name is wrong with full confidence.
+ * Not style choices:
+ *  - Pixels are normalised as (value - 127.5) / 128. Fed raw 0..255, every face looks alike and
+ *    every name is wrong with full confidence.
+ *  - The detection maths here is MediaPipe's SSD anchor decoding, reimplemented so the app does not
+ *    need MediaPipe's native library at all. Its output is checked by unit tests.
  */
 object Vision {
     const val DETECTOR_ASSET = "vision/blaze_face_short_range.tflite"
@@ -40,7 +40,11 @@ object Vision {
 
     const val FACE = 112
     const val MAX_EDGE = 640
-    const val DETECT_CONFIDENCE = 0.5f
+    const val INPUT = 128
+    const val ANCHORS = 896
+    const val VALUES_PER_ANCHOR = 16
+    const val DETECT_SCORE = 0.5f
+    const val NMS_IOU = 0.3f
     const val DIMENSIONS = 192
 
     // The 112x112 template MobileFaceNet was trained on, using the eyes only: their midpoint and
@@ -49,26 +53,35 @@ object Vision {
     private const val EYE_MID_Y = 51.60f
     private const val EYE_DISTANCE = 35.24f
 
-    class Face(val box: RectF, val embedding: FloatArray)
+    class Face(val box: Box, val embedding: FloatArray)
+
+    /** A box in pixels. Plain numbers, not RectF, so the maths can be unit-tested off a phone. */
+    class Box(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width: Float get() = right - left
+        val height: Float get() = bottom - top
+    }
 
     /** One frame's worth of faces, how long it took, and what went wrong if nothing was found. */
     class Frame(val faces: List<Face>, val ms: Long, val note: String = "")
 
-    @Volatile private var detector: FaceDetector? = null
+    /** One raw detection, in bitmap pixels. */
+    class Detected(val box: Box, val score: Float, val points: List<PointF>)
+
+    @Volatile private var blaze: Interpreter? = null
     @Volatile private var embedder: Interpreter? = null
 
-    /** One detector and one interpreter for the whole process: they are expensive and thread-safe
-     *  enough for the single visual thread that uses them. */
-    private fun detector(context: Context): FaceDetector {
-        detector?.let { return it }
-        val options = FaceDetector.FaceDetectorOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath(DETECTOR_ASSET).build())
-            .setRunningMode(RunningMode.IMAGE)
-            .setMinDetectionConfidence(DETECT_CONFIDENCE)
-            .build()
-        val created = FaceDetector.createFromOptions(context, options)
-        detector = created
-        Trace.event(context, "faces: detector ready")
+    private fun blaze(context: Context): Interpreter {
+        blaze?.let { return it }
+        val created = Interpreter(load(context, DETECTOR_ASSET), Interpreter.Options().setNumThreads(1))
+        blaze = created
+        val inputs = created.getInputTensor(0).shape().joinToString("x")
+        val outputs = (0 until created.outputTensorCount)
+            .joinToString(" ") { index -> created.getOutputTensor(index).shape().joinToString("x") }
+        Trace.event(
+            context,
+            "faces: detector ready asset=" + DETECTOR_ASSET + " size=" + assetSize(context, DETECTOR_ASSET) +
+                " input=" + inputs + " outputs=" + outputs,
+        )
         return created
     }
 
@@ -77,8 +90,20 @@ object Vision {
         val created = Interpreter(load(context, EMBEDDER_ASSET), Interpreter.Options().setNumThreads(1))
         embedder = created
         val shape = created.getInputTensor(0).shape().joinToString("x")
-        Trace.event(context, "faces: embedder ready input=" + shape + " type=" + created.getInputTensor(0).dataType())
+        Trace.event(
+            context,
+            "faces: embedder ready input=" + shape + " type=" + created.getInputTensor(0).dataType() +
+                " asset=" + EMBEDDER_ASSET + " size=" + assetSize(context, EMBEDDER_ASSET),
+        )
         return created
+    }
+
+    /** The size of the file actually inside the APK: proof that the asset shipped uncompressed. */
+    fun assetSize(context: Context, asset: String): Long = runCatching {
+        context.assets.openFd(asset).use { it.declaredLength }
+    }.getOrElse { failure ->
+        Trace.event(context, "faces: asset unreadable " + asset + " " + failure.javaClass.simpleName)
+        -1L
     }
 
     private fun load(context: Context, asset: String): ByteBuffer {
@@ -113,7 +138,8 @@ object Vision {
         val found = try {
             detect(context, bitmap)
         } catch (failure: Throwable) {
-            Trace.event(context, "faces: detect failed " + failure.javaClass.simpleName)
+            Trace.event(context, "faces: detect failed " + failure.javaClass.name + ": " + (failure.message ?: "").take(80))
+            bitmap.recycle()
             return Frame(emptyList(), System.currentTimeMillis() - started, "detect")
         }
         if (found.isEmpty()) {
@@ -123,7 +149,7 @@ object Vision {
         val faces = ArrayList<Face>(found.size)
         for (candidate in found) {
             val aligned = try {
-                align(bitmap, candidate.second)
+                align(bitmap, candidate.points)
             } catch (failure: Throwable) {
                 null
             }
@@ -131,41 +157,167 @@ object Vision {
             val vector = try {
                 embed(context, aligned)
             } catch (failure: Throwable) {
-                Trace.event(context, "faces: embed failed " + failure.javaClass.simpleName)
+                Trace.event(context, "faces: embed failed " + failure.javaClass.name + ": " + (failure.message ?: "").take(80))
                 null
             }
             aligned.recycle()
-            if (vector != null) faces.add(Face(candidate.first, vector))
+            if (vector != null) faces.add(Face(candidate.box, vector))
         }
         bitmap.recycle()
         return Frame(faces, System.currentTimeMillis() - started)
     }
 
-    /** Detections with their six keypoints, in bitmap pixels. */
-    private fun detect(context: Context, bitmap: Bitmap): List<Pair<RectF, List<PointF>>> {
-        val image = BitmapImageBuilder(bitmap).build()
-        try {
-            val result = detector(context).detect(image)
-            val boxes = ArrayList<Pair<RectF, List<PointF>>>(result.detections().size)
-            for (detection in result.detections()) {
-                // Six keypoints: two eyes, nose tip, mouth centre, two ears. Empty is possible.
-                val points = detection.keypoints().orElse(emptyList()).map { keypoint ->
-                    PointF(keypoint.x() * bitmap.width, keypoint.y() * bitmap.height)
-                }
-                boxes.add(detection.boundingBox() to points)
+    /** BlazeFace: 128x128 in, 896 anchor predictions out, decoded and thinned. */
+    private fun detect(context: Context, bitmap: Bitmap): List<Detected> {
+        val interpreter = blaze(context)
+        val square = Bitmap.createScaledBitmap(bitmap, INPUT, INPUT, true)
+        val pixels = IntArray(INPUT * INPUT)
+        square.getPixels(pixels, 0, INPUT, 0, 0, INPUT, INPUT)
+        if (square !== bitmap) square.recycle()
+        val floats = interpreter.getInputTensor(0).dataType() == DataType.FLOAT32
+        val bytes = if (floats) INPUT * INPUT * 3 * 4 else INPUT * INPUT * 3
+        val buffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+        if (floats) {
+            val sink = buffer.asFloatBuffer()
+            for (pixel in pixels) {
+                sink.put(((pixel shr 16 and 0xFF) - 127.5f) / 128f)
+                sink.put(((pixel shr 8 and 0xFF) - 127.5f) / 128f)
+                sink.put(((pixel and 0xFF) - 127.5f) / 128f)
             }
-            return boxes
-        } finally {
-            // The result holds no native handle; the image does, and one leaked image per frame is
-            // how this app would die after a few minutes of continuous use.
-            runCatching { image.close() }
+            sink.rewind()
+        } else {
+            for (pixel in pixels) {
+                buffer.put((pixel shr 16 and 0xFF).toByte())
+                buffer.put((pixel shr 8 and 0xFF).toByte())
+                buffer.put((pixel and 0xFF).toByte())
+            }
+            buffer.rewind()
         }
+        // Two outputs, in either order: the boxes (896 x 16) and the scores (896 x 1).
+        var boxes: Array<Array<FloatArray>>? = null
+        var scores: Array<FloatArray>? = null
+        val outputs = HashMap<Int, Any>()
+        for (index in 0 until interpreter.outputTensorCount) {
+            val shape = interpreter.getOutputTensor(index).shape()
+            if (shape.size == 3 && shape[2] >= VALUES_PER_ANCHOR) {
+                boxes = Array(1) { Array(shape[1]) { FloatArray(shape[2]) } }
+                outputs[index] = boxes
+            } else {
+                scores = Array(1) { FloatArray(shape.last()) }
+                outputs[index] = scores
+            }
+        }
+        if (boxes == null || scores == null) {
+            Trace.event(context, "faces: unexpected outputs")
+            return emptyList()
+        }
+        interpreter.runForMultipleInputsOutputs(arrayOf<Any>(buffer), outputs)
+        val box = boxes!![0]
+        val score = scores!![0]
+        var rawMax = 0f
+        for (value in score) if (value > rawMax) rawMax = value
+        // A confident logit is far above 1 and a probability never is, so the scale is not a guess.
+        val logits = rawMax > 1.5f
+        val anchors = anchors()
+        val candidates = ArrayList<Detected>()
+        for (index in 0 until min(box.size, min(score.size, anchors.size))) {
+            val raw = score[index]
+            val probability = if (logits) sigmoid(raw) else raw
+            if (probability < DETECT_SCORE) continue
+            val values = box[index]
+            if (values.size < VALUES_PER_ANCHOR) continue
+            val anchor = anchors[index]
+            val cx = values[0] / INPUT + anchor[0]
+            val cy = values[1] / INPUT + anchor[1]
+            val w = values[2] / INPUT
+            val h = values[3] / INPUT
+            if (w <= 0f || h <= 0f) continue
+            val boxRect = Box(
+                (cx - w / 2f) * bitmap.width,
+                (cy - h / 2f) * bitmap.height,
+                (cx + w / 2f) * bitmap.width,
+                (cy + h / 2f) * bitmap.height,
+            )
+            val points = ArrayList<PointF>(6)
+            for (keypoint in 0 until 6) {
+                val offset = 4 + keypoint * 2
+                if (offset + 1 >= values.size) break
+                val px = (values[offset] / INPUT + anchor[0]) * bitmap.width
+                val py = (values[offset + 1] / INPUT + anchor[1]) * bitmap.height
+                points.add(PointF(px, py))
+            }
+            candidates.add(Detected(boxRect, probability, points))
+        }
+        Trace.event(
+            context,
+            "faces: raw=" + candidates.size + " max=" + rawMax + (if (logits) " logits" else " probabilities"),
+        )
+        return thin(candidates, NMS_IOU)
+    }
+
+    /** Keeps the best box of each group that overlaps: one face, one detection. */
+    fun thin(candidates: List<Detected>, iou: Float): List<Detected> {
+        val sorted = candidates.sortedByDescending { it.score }
+        val kept = ArrayList<Detected>()
+        for (candidate in sorted) {
+            var overlaps = false
+            for (other in kept) {
+                if (overlap(candidate.box, other.box) > iou) {
+                    overlaps = true
+                    break
+                }
+            }
+            if (!overlaps) kept.add(candidate)
+        }
+        return kept
+    }
+
+    fun overlap(first: Box, second: Box): Float {
+        val left = max(first.left, second.left)
+        val top = max(first.top, second.top)
+        val right = min(first.right, second.right)
+        val bottom = min(first.bottom, second.bottom)
+        if (right <= left || bottom <= top) return 0f
+        val intersection = (right - left) * (bottom - top)
+        val union = first.width * first.height + second.width * second.height - intersection
+        if (union <= 0f) return 0f
+        return intersection / union
+    }
+
+    fun sigmoid(value: Float): Float = (1.0 / (1.0 + exp(-value.toDouble()))).toFloat()
+
+    /**
+     * BlazeFace's 896 anchors: four feature maps of 16, 8, 8 and 8 cells, two anchors per cell, all
+     * square and fixed in size, which is what the model was trained with.
+     */
+    fun anchors(input: Int = INPUT): Array<FloatArray> {
+        val strides = intArrayOf(8, 16, 16, 16)
+        val minScale = 0.1484375f
+        val maxScale = 0.75f
+        val layers = strides.size
+        val list = ArrayList<FloatArray>(ANCHORS)
+        for (layer in 0 until layers) {
+            val stride = strides[layer]
+            val cells = (input + stride - 1) / stride
+            for (y in 0 until cells) {
+                for (x in 0 until cells) {
+                    for (anchor in 0 until 2) {
+                        list.add(
+                            floatArrayOf(
+                                (x + 0.5f) / cells,
+                                (y + 0.5f) / cells,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        return list.toTypedArray()
     }
 
     /**
      * A similarity transform: the eyes are moved to the template's eye midpoint, levelled, and
-     * scaled so the distance between them matches the template. Roll, distance and position are the
-     * three things that ruin a face vector; this removes all three without needing the mouth.
+     * scaled so the distance between them matches the template.
      */
     private fun align(bitmap: Bitmap, points: List<PointF>): Bitmap? {
         if (points.size < 2) return null
@@ -240,9 +392,9 @@ object Vision {
     /** Release the models. Not needed in normal use; the process owns them. */
     @Synchronized
     fun close() {
-        runCatching { detector?.close() }
+        runCatching { blaze?.close() }
         runCatching { embedder?.close() }
-        detector = null
+        blaze = null
         embedder = null
     }
 }
