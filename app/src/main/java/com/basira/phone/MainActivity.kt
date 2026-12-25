@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -135,7 +136,23 @@ class MainActivity : ComponentActivity() {
             Trace.event(context, "first-frame")
             localOn = Local.enabled(context)
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-                .getInt("interval", 3)
+                .getInt("interval", 6)
+                .coerceAtLeast(6)
+        }
+        // Back is a step, not an exit: it leaves a subscreen, stops the loop, and only then
+        // leaves the app.
+        BackHandler(enabled = screen != "main" || running) {
+            when {
+                running -> {
+                    stopLoop()
+                    status = "أوقفت الوصف المستمر"
+                }
+                screen != "main" -> {
+                    screen = "main"
+                    status = ""
+                }
+                else -> finish()
+            }
         }
         when (screen) {
             "downloads" -> DownloadsScreen(context)
@@ -222,21 +239,6 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp) }
-            Button(
-                onClick = {
-                    val current = Local.backendChoice(context)
-                    val next = when (current) { "auto" -> "gpu"; "gpu" -> "cpu"; else -> "auto" }
-                    Local.setBackend(context, next)
-                    Local.reset()
-                    Trace.event(context, "press: backend " + next)
-                    status = "المعالج: " + when (next) {
-                        "gpu" -> "كرت الرسوميات"
-                        "cpu" -> "المعالج"
-                        else -> "تلقائي"
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("المعالج: " + when (Local.backendChoice(context)) { "gpu" -> "كرت الرسوميات"; "cpu" -> "المعالج"; else -> "تلقائي" }, fontSize = 18.sp) }
             Button(
                 onClick = { measurePrefill(context) },
                 modifier = Modifier.fillMaxWidth().height(52.dp),

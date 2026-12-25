@@ -212,4 +212,24 @@ class ArabicGuardTest {
         assertTrue(kept.contains("wooden chair"))
         assertFalse(kept.lowercase().contains("here is"))
     }
+
+    @Test
+    fun aTailLeftByACutIsRejected() {
+        val bad = listOf(
+            "Here is a text model response to the image descrip",
+            "The image description here is a text model response to the image descrip",
+        )
+        bad.forEach { sample ->
+            val english = Arabic.cleanEnglish(sample)
+            println("TRACE TAIL '" + sample + "' -> '" + english + "' usable=" + Arabic.usable(english))
+            assertFalse("must not be spoken: " + english, Arabic.usable(english))
+        }
+        // The same cut with a real description behind it keeps the description.
+        val recovered = Arabic.cleanEnglish("Here is a text model response to the image descrip: a wooden table with papers")
+        println("TRACE TAIL-RECOVERED -> '" + recovered + "'")
+        assertTrue(Arabic.usable(recovered))
+        val good = Arabic.cleanEnglish("The image shows a wooden table with papers on it.")
+        println("TRACE TAIL-OK -> '" + good + "'")
+        assertTrue(Arabic.usable(good))
+    }
 }

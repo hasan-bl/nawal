@@ -143,7 +143,10 @@ object Arabic {
             lower = working.lowercase()
             val cut = openerCut(lower)
             if (cut == 0) break
-            working = working.substring(cut).trimStart(' ', ',', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
+            // A cut that lands inside a word leaves a fragment ("descrip"); take the whole word.
+            var end = cut
+            while (end < working.length && working[end].isLetterOrDigit()) end++
+            working = working.substring(end).trimStart(' ', ',', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
         }
         working = working.replace(Regex("\\s+"), " ")
         working = working.replace(Regex("\\s+([,.;:!?])"), "$1")
@@ -158,6 +161,9 @@ object Arabic {
         // Any short label followed by a colon: "Main description of the image: …".
         working = stripColonLabel(working)
         working = working.trim(' ', ',', ';', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
+        // A tail of an opener left behind by a cut is not a description.
+        val residue = working.lowercase()
+        if (RESIDUE.any { residue.contains(it) }) return ""
         working = working.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return working.trim()
     }
@@ -179,6 +185,12 @@ object Arabic {
         }
         return 0
     }
+
+    /** Fragments that only appear when an opener was cut and something of it survived. */
+    private val RESIDUE = listOf(
+        "here is", "here are the words", "response to the image", "text model response",
+        "full sentence describing", "words of the image", "screen capture of",
+    )
 
     private val TRAILING_STUBS = listOf(
         "and", "with", "of", "in", "on", "at", "to", "the", "a", "an", "that", "which", "near",
