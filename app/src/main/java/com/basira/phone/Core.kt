@@ -25,10 +25,39 @@ object Trace {
     @Volatile private var cachedToken: String? = null
     @Volatile private var startedAt = System.currentTimeMillis()
 
+    /** A step worth keeping on the phone only: cheap, never posted. */
     fun mark(context: Context, step: String) {
-        val line = ((System.currentTimeMillis() - startedAt) / 1000) .toString() + "s " + step
+        val line = ((System.currentTimeMillis() - startedAt) / 1000).toString() + "s " + step
         runCatching { appendLocal(context, line) }
-        runCatching { executor.execute { post(context, line) } }
+    }
+
+    /**
+     * A step worth telling the developer about. It is written locally at once and posted later,
+     * batched with the other events of the session, so a whole session is a few reports and not
+     * one row per step.
+     */
+    fun event(context: Context, step: String) {
+        val line = ((System.currentTimeMillis() - startedAt) / 1000).toString() + "s " + step
+        runCatching { appendLocal(context, line) }
+        pending.add(line.take(160))
+        runCatching { executor.execute { flush(context) } }
+    }
+
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    @Volatile private var lastPostAt = 0L
+
+    /** Sends everything queued, joined into one short report, at most once every twenty seconds. */
+    private fun flush(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastPostAt < 20_000L) return
+        val lines = ArrayList<String>()
+        while (lines.size < 6) {
+            val next = pending.poll() ?: break
+            lines.add(next)
+        }
+        if (lines.isEmpty()) return
+        lastPostAt = now
+        post(context, lines.joinToString(" | "))
     }
 
     private fun appendLocal(context: Context, line: String) {

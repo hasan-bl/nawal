@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
     private var status by mutableStateOf("جاهز")
     private var running by mutableStateOf(false)
     private var localOn by mutableStateOf(false)
+    private var screen by mutableStateOf("main")
+    private var busy by mutableStateOf("")
     private var loop: Job? = null
     private var lastSpoken: String = ""
 
@@ -83,9 +85,18 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val context = LocalContext.current
         LaunchedEffect(Unit) {
-            Trace.mark(context, "first-frame")
+            Trace.event(context, "first-frame")
             localOn = Local.enabled(context)
         }
+        when (screen) {
+            "downloads" -> DownloadsScreen(context)
+            "log" -> LogScreen(context)
+            else -> MainScreen(context)
+        }
+    }
+
+    @Composable
+    private fun MainScreen(context: android.content.Context) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AndroidView(
                 factory = { ctx -> PreviewView(ctx).also { previewView = it } },
@@ -94,58 +105,48 @@ class MainActivity : ComponentActivity() {
             Text(text = status, color = Color.White, fontSize = 20.sp)
             Button(
                 onClick = {
-                    Trace.mark(context, "press: open-camera")
+                    Trace.event(context, "press: open-camera")
                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                         openCamera()
                     } else {
                         permission.launch(Manifest.permission.CAMERA)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(76.dp),
+                modifier = Modifier.fillMaxWidth().height(72.dp),
             ) { Text("افتح الكاميرا", fontSize = 24.sp) }
             Button(
                 onClick = {
-                    Trace.mark(context, "press: describe")
+                    Trace.event(context, "press: describe")
                     lifecycleScope.launch { describeOnce() }
                 },
-                modifier = Modifier.fillMaxWidth().height(76.dp),
+                modifier = Modifier.fillMaxWidth().height(72.dp),
             ) { Text("صف ما أمامي", fontSize = 24.sp) }
             Button(
                 onClick = {
-                    Trace.mark(context, "press: continuous")
+                    Trace.event(context, "press: continuous")
                     if (running) stopLoop() else startLoop()
                 },
-                modifier = Modifier.fillMaxWidth().height(76.dp),
+                modifier = Modifier.fillMaxWidth().height(72.dp),
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             Button(
                 onClick = {
                     val on = !localOn
                     localOn = on
-                    Trace.mark(context, "press: local-toggle " + on)
+                    Trace.event(context, "press: local-toggle " + on)
                     Local.setEnabled(context, on)
                     if (on) {
-                        Speak.say(context, "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية.")
-                        lifecycleScope.launch {
-                            if (!Local.ready(context)) {
-                                Speak.say(context, "أنزّل النموذج الآن")
-                                val ok = withContext(Dispatchers.IO) { Local.ensure(context) }
-                                Speak.say(context, if (ok) "النموذج جاهز" else "تعذّر تنزيل النموذج")
-                                if (!ok) return@launch
-                            }
-                            if (!Translator.isReady(context)) {
-                                Speak.say(context, "أنزّل المترجم الآن، مئة وسبعة عشر ميغابايت")
-                                val ok = withContext(Dispatchers.IO) { Translator.ensure(context) }
-                                Trace.mark(context, "translator: ensure result=" + ok)
-                                Speak.say(context, if (ok) "المترجم جاهز. الوصف على الجهاز يعمل الآن." else "تعذّر تنزيل المترجم")
-                            } else {
-                                Speak.say(context, "المترجم جاهز")
-                            }
+                        val ready = Local.ready(context) && Translator.isReady(context)
+                        if (ready) {
+                            Speak.say(context, "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية.")
+                        } else {
+                            Speak.say(context, "الوصف على الجهاز يحتاج تنزيل ملفات. افتح شاشة التنزيلات.")
+                            screen = "downloads"
                         }
                     } else {
                         Speak.say(context, "الوصف على الجهاز مغلق. الوصف الآن من الخادم.")
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp),
+                modifier = Modifier.fillMaxWidth().height(60.dp),
             ) {
                 Text(
                     if (localOn) "الوصف على الجهاز بلا إنترنت: مفتوح"
@@ -155,25 +156,140 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
-                    Trace.mark(context, "press: trace")
-                    status = Trace.tail(context) + "\n" + Translator.state(context)
-                    Speak.say(context, if (Translator.isReady(context)) "المترجم جاهز" else "المترجم غير مكتمل")
+                    Trace.event(context, "press: downloads")
+                    screen = "downloads"
+                    Speak.say(context, "شاشة التنزيلات")
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("التنزيلات", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: log")
+                    screen = "log"
+                    Speak.say(context, "السجل")
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("السجل", fontSize = 18.sp) }
+        }
+    }
+
+    /** The one place that says what is on the phone and what is missing, and offers the action. */
+    @Composable
+    private fun DownloadsScreen(context: android.content.Context) {
+        var refresh by remember { mutableStateOf(0) }
+        val modelReady = Local.ready(context)
+        val translatorReady = Translator.isReady(context)
+        val modelPart = Local.partialBytes(context)
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("التنزيلات", color = Color.White, fontSize = 26.sp)
+            Text(text = status, color = Color.White, fontSize = 18.sp)
+            Text(
+                text = when {
+                    modelReady -> "نموذج الوصف: موجود"
+                    modelPart > 0 -> "نموذج الوصف: ناقص، " + modelPart / (1024 * 1024) + " من 346 ميغا"
+                    else -> "نموذج الوصف: غير موجود، 346 ميغا"
+                },
+                color = Color.White,
+                fontSize = 20.sp,
+            )
+            Button(
+                onClick = { startModelDownload(context) { refresh++ } },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text(if (modelReady) "النموذج جاهز" else if (modelPart > 0) "أكمل تنزيل النموذج" else "نزّل النموذج", fontSize = 20.sp) }
+            Text(
+                text = when {
+                    translatorReady -> "المترجم: موجود"
+                    Translator.presentBytes(context) > 0 -> "المترجم: ناقص، " + Translator.presentBytes(context) / (1024 * 1024) + " من 112 ميغا"
+                    else -> "المترجم: غير موجود، 112 ميغا"
+                },
+                color = Color.White,
+                fontSize = 20.sp,
+            )
+            Button(
+                onClick = { startTranslatorDownload(context) { refresh++ } },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text(if (translatorReady) "المترجم جاهز" else if (Translator.presentBytes(context) > 0) "أكمل تنزيل المترجم" else "نزّل المترجم", fontSize = 20.sp) }
             Button(
                 onClick = {
-                    Trace.mark(context, "press: translator-redownload")
-                    Speak.say(context, "أعيد تنزيل المترجم")
-                    lifecycleScope.launch {
-                        withContext(Dispatchers.IO) { Translator.reset() }
-                        val ok = withContext(Dispatchers.IO) { Translator.ensure(context, force = true) }
-                        status = Trace.tail(context) + "\n" + Translator.state(context)
-                        Speak.say(context, if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم")
-                    }
+                    Trace.event(context, "press: back")
+                    screen = "main"
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("أعد تنزيل المترجم", fontSize = 18.sp) }
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
+    @Composable
+    private fun LogScreen(context: android.content.Context) {
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("السجل", color = Color.White, fontSize = 26.sp)
+            Text(text = status, color = Color.White, fontSize = 16.sp)
+            Text(text = Translator.state(context), color = Color.White, fontSize = 16.sp)
+            Button(
+                onClick = {
+                    Trace.event(context, "press: log-refresh")
+                    status = Trace.tail(context)
+                    Speak.say(context, "آخر الخطوات")
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("اقرأ آخر الخطوات", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: back")
+                    screen = "main"
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
+    /** Speaks a milestone for every quarter of a download, so he knows it is moving. */
+    private fun speakProgress(context: android.content.Context, name: String, line: String) {
+        val spoken = when {
+            line.contains(" 25%") -> "الربع"
+            line.contains(" 50%") -> "النصف"
+            line.contains(" 75%") -> "ثلاثة أرباع"
+            line.contains("ready") -> "تم"
+            else -> return
+        }
+        Speak.say(context, name + ": " + spoken)
+    }
+
+    private fun startModelDownload(context: android.content.Context, done: () -> Unit) {
+        if (busy.isNotEmpty()) {
+            Speak.say(context, "هناك تنزيل جارٍ الآن")
+            return
+        }
+        busy = "model"
+        Speak.say(context, "أبدأ تنزيل نموذج الوصف، ثلاث مئة وستة وأربعون ميغا")
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                Local.ensure(context) { line -> speakProgress(context, "النموذج", line) }
+            }
+            busy = ""
+            Trace.event(context, "model download finished ok=" + ok)
+            status = if (ok) "نموذج الوصف جاهز" else "تعذّر تنزيل النموذج. أعد المحاولة، وسيكمل من حيث توقف."
+            Speak.say(context, if (ok) "نموذج الوصف جاهز" else "تعذّر تنزيل النموذج. أعد المحاولة وسيكمل من حيث توقف")
+            done()
+        }
+    }
+
+    private fun startTranslatorDownload(context: android.content.Context, done: () -> Unit) {
+        if (busy.isNotEmpty()) {
+            Speak.say(context, "هناك تنزيل جارٍ الآن")
+            return
+        }
+        busy = "translator"
+        Speak.say(context, "أبدأ تنزيل المترجم، مئة واثنا عشر ميغا")
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                Translator.ensure(context, force = false) { line -> speakProgress(context, "المترجم", line) }
+            }
+            busy = ""
+            Trace.event(context, "translator download finished ok=" + ok)
+            status = if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم. أعد المحاولة، وسيكمل من حيث توقف."
+            Speak.say(context, if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم. أعد المحاولة وسيكمل من حيث توقف")
+            done()
         }
     }
 

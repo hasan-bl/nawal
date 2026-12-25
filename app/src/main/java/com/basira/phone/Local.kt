@@ -44,42 +44,37 @@ object Local {
 
     fun file(context: Context): File = File(File(context.filesDir, "models").apply { mkdirs() }, FILE_NAME)
 
+    /** How many bytes of a half-finished model download are on the phone. */
+    fun partialBytes(context: Context): Long = File(file(context).parentFile, FILE_NAME + ".part").let {
+        if (it.isFile) it.length() else 0L
+    }
+
     fun ready(context: Context): Boolean {
         val file = file(context)
         return file.isFile && file.length() == SIZE
     }
 
-    /** Downloads the model if it is missing, verifying the hash it was always pinned to. */
-    fun ensure(context: Context): Boolean {
+    /** Downloads the model if it is missing, through the shared downloader. */
+    fun ensure(context: Context, onProgress: (String) -> Unit = {}): Boolean {
+        if (ready(context)) return true
         val target = file(context)
-        if (target.isFile && target.length() == SIZE) return true
-        for (url in URLS) {
-            val temp = File(target.parentFile, FILE_NAME + ".part")
-            runCatching {
-                Trace.mark(context, "model: downloading from " + url.substringAfter("//").take(28))
-                java.net.URL(url).openStream().use { input ->
-                    temp.outputStream().use { output -> input.copyTo(output, 1 shl 16) }
-                }
-                if (temp.length() != SIZE) {
-                    Trace.mark(context, "model: wrong size " + temp.length())
-                    temp.delete()
-                    return@runCatching false
-                }
-                if (sha256(temp) != SHA256) {
-                    Trace.mark(context, "model: wrong hash")
-                    temp.delete()
-                    return@runCatching false
-                }
-                temp.renameTo(target)
-                Trace.mark(context, "model: ready " + target.length())
-                true
-            }.getOrElse { failure ->
-                Trace.mark(context, "model: download failed " + failure.javaClass.simpleName)
-                temp.delete()
-                false
-            }.let { if (it) return true }
+        val free = runCatching { context.filesDir.usableSpace }.getOrDefault(0L)
+        if (!Downloader.hasRoom(free, SIZE)) {
+            Trace.event(context, "model: not enough space free=" + free / (1024 * 1024) + "MiB")
+            return false
         }
-        return false
+        return Downloader.fetch(
+            log = { line ->
+                Trace.mark(context, line)
+                onProgress(line)
+                if (line.contains("ready") || line.contains("gave up")) Trace.event(context, line)
+            },
+            name = "model",
+            urls = URLS,
+            target = target,
+            size = SIZE,
+            sha = SHA256,
+        )
     }
 
     private fun sha256(file: File): String {

@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 135
-        versionName = "2.2.0"
+        versionCode = 136
+        versionName = "2.2.1"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -78,7 +78,17 @@ dependencies {
     implementation(libs.okhttp.core)
     implementation(libs.kotlinx.coroutines.android)
 
+    testImplementation("junit:junit:4.13.2")
+
     // Phase 2: the on-device model, in 1.1.70's exact shape, behind a switch that is off.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+}
+
+// The download tests print their trace lines; without this Gradle swallows them.
+tasks.withType<Test>().configureEach {
+    testLogging {
+        showStandardStreams = true
+        events("passed", "failed", "skipped")
+    }
 }

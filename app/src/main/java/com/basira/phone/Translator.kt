@@ -29,12 +29,23 @@ object Translator {
     const val DECODER_SHA = "94e6bdf90866151787d014b7b77be0adb0f036418ee04d235ec01238aa8426b9"
     const val TOKENIZER_SHA = "109bb62e1c598287f5960616c869e15be54785a3c2906903dafe044241d50b61"
 
-    private const val ENCODER_URL =
-        "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/encoder_model_quantized.onnx"
-    private const val DECODER_URL =
-        "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/decoder_model_quantized.onnx"
-    private const val TOKENIZER_URL =
-        "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/tokenizer.json"
+    // Hosts are tried in order, to completion: our own worker first (its bandwidth is free and it
+    // passes Range through, so a resume works there too), then HuggingFace, then the mirror.
+    private val ENCODER_URLS = listOf(
+        "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/encoder.onnx",
+        "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/encoder_model_quantized.onnx",
+        "https://hf-mirror.com/Xenova/opus-mt-en-ar/resolve/main/onnx/encoder_model_quantized.onnx",
+    )
+    private val DECODER_URLS = listOf(
+        "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/decoder.onnx",
+        "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/decoder_model_quantized.onnx",
+        "https://hf-mirror.com/Xenova/opus-mt-en-ar/resolve/main/onnx/decoder_model_quantized.onnx",
+    )
+    private val TOKENIZER_URLS = listOf(
+        "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/tokenizer.json",
+        "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/tokenizer.json",
+        "https://hf-mirror.com/Xenova/opus-mt-en-ar/resolve/main/tokenizer.json",
+    )
 
     private const val EOS_ID = 0
     private const val UNK_ID = 2
@@ -55,6 +66,10 @@ object Translator {
             decoder(context).length() == DECODER_SIZE &&
             tokenizer(context).length() == TOKENIZER_SIZE
 
+    /** Bytes of translator files already on the phone, for the downloads list. */
+    fun presentBytes(context: Context): Long =
+        listOf(encoder(context), decoder(context), tokenizer(context)).sumOf { if (it.isFile) it.length() else 0L }
+
     /** What the log screen shows: which of the three files are whole. */
     fun state(context: Context): String = if (isReady(context)) {
         "المترجم جاهز: " + (ENCODER_SIZE + DECODER_SIZE + TOKENIZER_SIZE) / (1024 * 1024) + " ميغابايت"
@@ -65,44 +80,45 @@ object Translator {
             " tokenizer=" + tokenizer(context).length() + "/" + TOKENIZER_SIZE
     }
 
-    /** Downloads whatever is missing or wrong. Returns true when all three files are whole. */
-    fun ensure(context: Context, force: Boolean = false): Boolean {
+    /** Downloads whatever is missing or wrong, through the shared downloader. */
+    fun ensure(context: Context, force: Boolean = false, onProgress: (String) -> Unit = {}): Boolean {
+        val total = ENCODER_SIZE + DECODER_SIZE + TOKENIZER_SIZE
+        if (!force && isReady(context)) return true
+        val free = runCatching { context.filesDir.usableSpace }.getOrDefault(0L)
+        if (!Downloader.hasRoom(free, total)) {
+            Trace.event(context, "translator: not enough space free=" + free / (1024 * 1024) + "MiB")
+            return false
+        }
         val items = listOf(
-            Triple("encoder", ENCODER_URL, ENCODER_SIZE to ENCODER_SHA),
-            Triple("decoder", DECODER_URL, DECODER_SIZE to DECODER_SHA),
-            Triple("tokenizer", TOKENIZER_URL, TOKENIZER_SIZE to TOKENIZER_SHA),
+            Quad("encoder", ENCODER_URLS, File(dir(context), "encoder.onnx"), ENCODER_SIZE, ENCODER_SHA),
+            Quad("decoder", DECODER_URLS, File(dir(context), "decoder.onnx"), DECODER_SIZE, DECODER_SHA),
+            Quad("tokenizer", TOKENIZER_URLS, File(dir(context), "tokenizer.json"), TOKENIZER_SIZE, TOKENIZER_SHA),
         )
-        for ((name, url, spec) in items) {
-            val target = File(dir(context), if (name == "encoder") "encoder.onnx" else if (name == "decoder") "decoder.onnx" else "tokenizer.json")
-            val (size, sha) = spec
-            if (!force && target.isFile && target.length() == size) continue
-            if (force) target.delete()
-            val temp = File(target.parentFile, target.name + ".part")
-            val ok = runCatching {
-                Trace.mark(context, "translator: downloading " + name)
-                URL(url).openStream().use { input -> temp.outputStream().use { it.write(input.readBytes()) } }
-                if (temp.length() != size) {
-                    Trace.mark(context, "translator: " + name + " wrong size " + temp.length())
-                    temp.delete()
-                    false
-                } else if (sha256(temp) != sha) {
-                    Trace.mark(context, "translator: " + name + " wrong hash")
-                    temp.delete()
-                    false
-                } else {
-                    temp.renameTo(target)
-                    Trace.mark(context, "translator: " + name + " ready")
-                    true
-                }
-            }.getOrElse { failure ->
-                Trace.mark(context, "translator: " + name + " failed " + failure.javaClass.simpleName)
-                temp.delete()
-                false
+        for (item in items) {
+            if (force) item.target.delete()
+            val ok = Downloader.fetch(
+                log = { line ->
+                    Trace.mark(context, line)
+                    onProgress(line)
+                    if (line.contains("ready") || line.contains("gave up") || line.contains("try=")) {
+                        Trace.event(context, line)
+                    }
+                },
+                name = item.name,
+                urls = item.urls,
+                target = item.target,
+                size = item.size,
+                sha = item.sha,
+            )
+            if (!ok) {
+                Trace.event(context, "translator: " + item.name + " failed")
+                return false
             }
-            if (!ok) return false
         }
         return isReady(context)
     }
+
+    private data class Quad(val name: String, val urls: List<String>, val target: File, val size: Long, val sha: String)
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
