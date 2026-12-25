@@ -19,28 +19,84 @@ import java.security.MessageDigest
  */
 object Local {
 
-    const val FILE_NAME = "SmolVLM2-500M.litertlm"
-    const val SIZE = 363_085_824L
-    const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
-    // Our own worker first: it passes Range through, so a resume works there too. HuggingFace and
-    // the mirror behind it, for the day the worker is down.
-    private val URLS = listOf(
-        "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
-        "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
-        "https://hf-mirror.com/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
+    /** One on-device model: the files, the hashes, and the instruction it was written for. */
+    data class Model(
+        val id: String,
+        val file: String,
+        val size: Long,
+        val sha256: String,
+        val label: String,
+        val prompt: String,
+        val promptRetry: String,
+        val system: String,
+        val systemDetailed: String,
+        val urls: List<String>,
+        val visionOnCpu: Boolean,
     )
 
-    // The model answers in English and the app translates; the instruction therefore says what a
-    // description is and, just as important, what it is not: no preamble, nothing about the
-    // photograph, the camera or the image itself.
-    private const val SYSTEM_AR =
-        "You describe what is in front of a blind person in one short sentence: what it is and where " +
-            "it is. Plain everyday words."
+    /** The accurate one he already runs, and the faster experiment beside it. */
+    val ACCURATE = Model(
+        id = "500",
+        file = "SmolVLM2-500M.litertlm",
+        size = 363_085_824L,
+        sha256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e",
+        label = "\u0623\u062f\u0642 (500)",
+        prompt = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
+        promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
+        system = "You describe what is in front of a blind person in one short sentence: what it is " +
+            "and where it is. Plain everyday words.",
+        systemDetailed = "You describe what is in front of a blind person in two or three short " +
+            "sentences: what it is, where it is, how far, and the details worth hearing.",
+        urls = listOf(
+            "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
+            "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
+            "https://hf-mirror.com/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
+        ),
+        visionOnCpu = false,
+    )
+
+    val FAST = Model(
+        id = "450",
+        file = "LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
+        size = 416_989_184L,
+        sha256 = "a9367581f4add81dfc3e95e46ad407a0f0050119f37ffb0321de62142cd92451",
+        label = "\u0623\u0633\u0631\u0639 (450)",
+        prompt = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
+        promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
+        system = "You describe what is in front of a blind person in one short sentence: what it is " +
+            "and where it is. Plain everyday words.",
+        systemDetailed = "You describe what is in front of a blind person in two or three short " +
+            "sentences: what it is, where it is, how far, and the details worth hearing.",
+        urls = listOf(
+            "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
+            "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
+            "https://hf-mirror.com/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
+        ),
+        // Its vision encoder cannot run on the GPU delegate (a constant RESIZE_BILINEAR input),
+        // so the text may use the GPU but the eyes stay on the CPU.
+        visionOnCpu = true,
+    )
+
+    val MODELS = listOf(ACCURATE, FAST)
+
+    /** Which model he chose. The accurate one is the default and the fallback. */
+    fun current(context: Context): Model {
+        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "500")
+        return MODELS.firstOrNull { it.id == id } ?: ACCURATE
+    }
+
+    fun setCurrent(context: Context, model: Model) {
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit().putString("model", model.id).apply()
+        reset()
+    }
+
+    // Kept for the downloads screen's arithmetic.
+    val SIZE: Long get() = ACCURATE.size
+    const val FILE_NAME = "SmolVLM2-500M.litertlm"
+    const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
+
+    // The model answers in English and the app translates.
     const val PROMPT_SHORT = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
-    private const val PROMPT_RETRY = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f"
-    private const val SYSTEM_AR_DETAILED =
-        "You describe what is in front of a blind person in two or three short sentences: what it " +
-            "is, where it is, how far, and the details worth hearing. Plain everyday words."
     const val PROMPT_DETAILED = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649 \u0641\u064a \u062c\u0645\u0644\u062a\u064a\u0646\u060c \u0648\u0627\u0630\u0643\u0631 \u0627\u0644\u062c\u0647\u0629."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
@@ -63,42 +119,48 @@ object Local {
     fun setEnabled(context: Context, on: Boolean) =
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit().putBoolean("use_local", on).apply()
 
-    fun file(context: Context): File = File(File(context.filesDir, "models").apply { mkdirs() }, FILE_NAME)
+    fun dir(context: Context): File = File(context.filesDir, "models").apply { mkdirs() }
 
-    /** How many bytes of a half-finished model download are on the phone. */
-    fun partialBytes(context: Context): Long = File(file(context).parentFile, FILE_NAME + ".part").let {
-        if (it.isFile) it.length() else 0L
+    fun file(context: Context, model: Model = current(context)): File = File(dir(context), model.file)
+
+    /** How many bytes of a half-finished download of this model are on the phone. */
+    fun partialBytes(context: Context, model: Model = current(context)): Long =
+        File(dir(context), model.file + ".part").let { if (it.isFile) it.length() else 0L }
+
+    fun ready(context: Context, model: Model = current(context)): Boolean {
+        val file = File(dir(context), model.file)
+        return file.isFile && file.length() == model.size
     }
 
-    fun ready(context: Context): Boolean {
-        val file = file(context)
-        return file.isFile && file.length() == SIZE
-    }
+    /** Is any model at all on the phone, so the local path can start? */
+    fun anyReady(context: Context): Boolean = ready(context, current(context))
 
     /** Downloads the model if it is missing, through the shared downloader. */
     fun ensure(
         context: Context,
+        model: Model = current(context),
         onProgress: (String) -> Unit = {},
         progress: (Long, Long) -> Unit = { _, _ -> },
     ): Boolean {
-        if (ready(context)) return true
-        val target = file(context)
+        if (ready(context, model)) return true
+        val target = File(dir(context), model.file)
         val free = runCatching { context.filesDir.usableSpace }.getOrDefault(0L)
-        if (!Downloader.hasRoom(free, SIZE)) {
+        if (!Downloader.hasRoom(free, model.size)) {
             Trace.event(context, "model: not enough space free=" + free / (1024 * 1024) + "MiB")
             return false
         }
+        Trace.event(context, "model: download start " + model.id + " size=" + model.size)
         return Downloader.fetch(
             log = { line ->
                 Trace.mark(context, line)
                 onProgress(line)
                 if (line.contains("ready") || line.contains("gave up")) Trace.event(context, line)
             },
-            name = "model",
-            urls = URLS,
+            name = "model-" + model.id,
+            urls = model.urls,
             target = target,
-            size = SIZE,
-            sha = SHA256,
+            size = model.size,
+            sha = model.sha256,
             progress = progress,
         )
     }
@@ -138,7 +200,8 @@ object Local {
 
     /** Loads the engine once. Returns null and records why when it cannot. */
     fun load(context: Context): Engine? {
-        val path = file(context).absolutePath
+        val model = current(context)
+        val path = File(dir(context), model.file).absolutePath
         engine?.let { if (loadedPath == path) return it }
         engine?.let { runCatching { it.close() } }
         engine = null
@@ -155,7 +218,7 @@ object Local {
                     EngineConfig(
                         modelPath = path,
                         backend = backend,
-                        visionBackend = backend,
+                        visionBackend = if (model.visionOnCpu) Backend.CPU() else backend,
                         cacheDir = File(context.cacheDir, "litert").apply { mkdirs() }.absolutePath,
                     ),
                 )
@@ -182,11 +245,12 @@ object Local {
         val current = load(context) ?: return ""
         val detailed = detailed(context)
         val maxTokens = if (detailed) MAX_TOKENS_DETAILED else MAX_TOKENS_SHORT
-        val prompt = if (retry) PROMPT_RETRY else if (detailed) PROMPT_DETAILED else PROMPT_SHORT
+        val model = current(context)
+        val prompt = if (retry) model.promptRetry else if (detailed) PROMPT_DETAILED else model.prompt
         // 1.1.70: rules in the system instruction, the request as the only user turn, text before
         // the image, no sampler. The token cap follows his choice of length.
         val config = ConversationConfig(
-            systemInstruction = Contents.of(if (detailed) SYSTEM_AR_DETAILED else SYSTEM_AR),
+            systemInstruction = Contents.of(if (detailed) model.systemDetailed else model.system),
             maxOutputToken = maxTokens,
         )
         // The tensor the model actually gets, not the edge we asked for: decoded from the JPEG.

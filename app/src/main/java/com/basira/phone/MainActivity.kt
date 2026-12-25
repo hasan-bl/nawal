@@ -286,11 +286,30 @@ class MainActivity : ComponentActivity() {
             ) { Text("الحصة", fontSize = 18.sp) }
             Button(
                 onClick = {
+                    val current = Local.current(context)
+                    val next = if (current.id == Local.ACCURATE.id) Local.FAST else Local.ACCURATE
+                    if (!Local.ready(context, next)) {
+                        Local.setCurrent(context, next)
+                        status = "نموذج " + next.label + " يحتاج تنزيلاً، " + (next.size / (1024 * 1024)) + " ميغا. افتح التنزيلات."
+                        screen = "downloads"
+                    } else {
+                        Local.setCurrent(context, next)
+                        status = "النموذج الآن: " + next.label
+                    }
+                    Trace.event(context, "press: model " + next.id)
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("النموذج: " + Local.current(context).label, fontSize = 18.sp) }
+            Button(
+                onClick = {
                     val detailed = !Local.detailed(context)
                     Local.setDetailed(context, detailed)
                     Trace.event(context, "press: length " + if (detailed) "detailed" else "short")
-                    status = if (detailed) "وصف مفصل: جملتان أو ثلاث، وفيه المسافة والتفاصيل."
-                    else "وصف قصير: جملة واحدة، الشيء وأين هو."
+                    status = when {
+                        detailed && running -> "وصف مفصل: جملتان أو ثلاث. وهو أبطأ من أن يلحق بالوصف المستمر، وقد يتجاوز عشر ثوانٍ للصورة."
+                        detailed -> "وصف مفصل: جملتان أو ثلاث، وفيه المسافة والتفاصيل."
+                        else -> "وصف قصير: جملة واحدة، الشيء وأين هو."
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text(if (Local.detailed(context)) "الوصف: مفصل" else "الوصف: قصير", fontSize = 18.sp) }
@@ -504,27 +523,48 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun DownloadsScreen(context: android.content.Context) {
         var refresh by remember { mutableStateOf(0) }
-        val modelReady = Local.ready(context)
         val translatorReady = Translation.isReady(context)
-        val modelPart = Local.partialBytes(context)
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("التنزيلات", color = Color.White, fontSize = 26.sp)
             Text(text = status, color = Color.White, fontSize = 18.sp)
             if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
-            Text(
-                text = when {
-                    modelReady -> "نموذج الوصف: موجود"
-                    modelPart > 0 -> "نموذج الوصف: ناقص، " + modelPart / (1024 * 1024) + " من 346 ميغا، " +
-                        (modelPart * 100 / Local.SIZE) + " بالمئة"
-                    else -> "نموذج الوصف: غير موجود، 346 ميغا"
-                },
-                color = Color.White,
-                fontSize = 20.sp,
-            )
-            Button(
-                onClick = { startModelDownload(context) { refresh++ } },
-                modifier = Modifier.fillMaxWidth().height(64.dp),
-            ) { Text(if (modelReady) "النموذج جاهز" else if (modelPart > 0) "أكمل تنزيل النموذج" else "نزّل النموذج", fontSize = 20.sp) }
+            Local.MODELS.forEach { model ->
+                val ready = Local.ready(context, model)
+                val part = Local.partialBytes(context, model)
+                val mb = model.size / (1024 * 1024)
+                val chosen = Local.current(context).id == model.id
+                Text(
+                    text = "نموذج " + model.label + (if (chosen) " \u2014 المختار" else "") + ": " +
+                        when {
+                            ready -> "موجود"
+                            part > 0 -> "ناقص، " + part / (1024 * 1024) + " من " + mb + " ميغا، " +
+                                (part * 100 / model.size) + " بالمئة"
+                            else -> "غير موجود، " + mb + " ميغا"
+                        },
+                    color = Color.White,
+                    fontSize = 18.sp,
+                )
+                Button(
+                    onClick = {
+                        if (ready) {
+                            Local.setCurrent(context, model)
+                            status = "النموذج الآن: " + model.label
+                            refresh++
+                        } else {
+                            Local.setCurrent(context, model)
+                            startModelDownload(context) { refresh++ }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) {
+                    Text(
+                        if (chosen && ready) "النموذج المختار"
+                        else if (ready) "استخدم " + model.label
+                        else "نزّل " + model.label + "، " + mb + " ميغا",
+                        fontSize = 18.sp,
+                    )
+                }
+            }
             Text(
                 text = Translation.state(context),
                 color = Color.White,
@@ -691,11 +731,14 @@ class MainActivity : ComponentActivity() {
         busy = "model"
         downloadLabel = "نموذج الوصف"
         downloadProgress = 0f
-        status = "أبدأ تنزيل نموذج الوصف، ثلاث مئة وستة وأربعون ميغا"
+        val model = Local.current(context)
+        downloadLabel = "نموذج " + model.label
+        status = "أبدأ تنزيل نموذج " + model.label + "، " + (model.size / (1024 * 1024)) + " ميغا"
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 Local.ensure(
                     context,
+                    model = model,
                     onProgress = { line -> speakProgress(context, "النموذج", line) },
                     progress = { written, total ->
                         downloadProgress = if (total > 0) written.toFloat() / total else 0f
@@ -1037,7 +1080,7 @@ class MainActivity : ComponentActivity() {
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge +
-                " backend=" + Local.backendUsed +
+                " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
                 "\" arabic=\"" + clip(frameArabic) + "\"",
