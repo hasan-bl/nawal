@@ -1,8 +1,8 @@
 {
-  "versionCode": 141,
-  "versionName": "2.5.1",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.1/Nawal-2.5.1.apk",
-  "size": 60596562,
-  "sha256": "b5399b2b15a0e70982c7544552a1fcb8bbd92f72b119066c7dea0c8cf51e2fb1",
-  "notes": "تحسين الوصف: يُزال التمهيد الإنجليزي بدل رفض الجملة، الصورة 384 افتراضياً، عدّادات الترجمة في السجل."
+  "versionCode": 142,
+  "versionName": "2.5.2",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.2/Nawal-2.5.2.apk",
+  "size": 69059444,
+  "sha256": "34b78c812cdbf8a8a7c835a3953d3504a8b863621f52d49f47970d82a1f61a57",
+  "notes": "مترجم ML Kit أولاً، مارِيان بديلاً، تعليمة أقصر، كاشف تكرار التعليمة، 20 رمزاً."
 }
