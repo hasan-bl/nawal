@@ -1091,12 +1091,12 @@ const VOICE_ASSET_RE = /(voice|sawt|نطق|صوت)/i;
 // Pinned so the route never depends on api.github.com, which rate-limits shared egress. A newer
 // release is picked up from voice/version.json in the repo when the build team commits it.
 const VOICE_RELEASE = {
-  tag: "voice-v1.0.2",
-  asset: "NawalVoice-1.0.2.apk",
-  version: "1.0.2",
-  versionCode: 3,
-  size: 9617427,
-  sha256: "94552ecb4ec44359aa2c9b7ddecb3b67b1cec6f826c6e20f259e61d8ba831cce",
+  tag: "voice-v1.0.3",
+  asset: "NawalVoice-1.0.3.apk",
+  version: "1.0.3",
+  versionCode: 4,
+  size: 9617455,
+  sha256: "091c00efa7c09d8e7fd2f94611a19d8ac0319fcf7f985c5eea1f6d4aa87fb072",
 };
 const VOICE_EXPECTED_SIZE = 9613743;
 
