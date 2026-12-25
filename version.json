@@ -1,8 +1,8 @@
 {
-  "versionCode": 161,
-  "versionName": "2.7.6",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.6/Nawal-2.7.6.apk",
-  "size": 69450406,
-  "sha256": "cb6c3a1d14af0ca9d470ccb6b15537e4c087d03e33cb4b0cb7cb67a1b498c7f8",
-  "notes": "فحص محرك النطق عند بدء التشغيل: إن لم يعد المحرك المختار موجوداً يرجع للافتراضي ويشرح كيف يختار غيره."
+  "versionCode": 162,
+  "versionName": "2.7.7",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.7/Nawal-2.7.7.apk",
+  "size": 69453878,
+  "sha256": "74c5cc503d42910ae91c483e4036434c25a36d4f97fa9e47f0f922b0efc79eab",
+  "notes": "التحديث من داخل التطبيق: يفتح شاشة السماح بالتثبيت عند الحاجة، ويقول سبب أي فشل، وزر لفتح المثبّت مرة أخرى. وفحص محرك النطق عند بدء التشغيل."
 }
