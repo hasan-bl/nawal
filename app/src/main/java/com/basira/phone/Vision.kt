@@ -62,7 +62,7 @@ object Vision {
     }
 
     /** One frame's worth of faces, how long it took, and what went wrong if nothing was found. */
-    class Frame(val faces: List<Face>, val ms: Long, val note: String = "")
+    class Frame(val faces: List<Face>, val ms: Long, val note: String = "", val width: Int = 0, val height: Int = 0)
 
     /** One raw detection, in bitmap pixels. */
     class Detected(val box: Box, val score: Float, val points: List<PointF>)
@@ -164,7 +164,7 @@ object Vision {
             if (vector != null) faces.add(Face(candidate.box, vector))
         }
         bitmap.recycle()
-        return Frame(faces, System.currentTimeMillis() - started)
+        return Frame(faces, System.currentTimeMillis() - started, "", bitmap.width, bitmap.height)
     }
 
     /** BlazeFace: 128x128 in, 896 anchor predictions out, decoded and thinned. */
@@ -231,8 +231,9 @@ object Vision {
         val score = scoreTensor[0]
         var rawMax = -1e9f
         for (row in score) if (row.isNotEmpty() && row[0] > rawMax) rawMax = row[0]
-        // A confident logit is far above 1 and a probability never is, so the scale is not a guess.
-        val logits = rawMax > 1.5f
+        // Measured on the file itself: these are logits (from -181 to 3.0), so sigmoid is always
+        // the right activation. Guessing by magnitude got it wrong on a two-face frame once.
+        val logits = true
         val anchors = anchors()
         val candidates = ArrayList<Detected>()
         for (index in 0 until min(box.size, min(score.size, anchors.size))) {
@@ -265,9 +266,9 @@ object Vision {
         }
         Trace.event(
             context,
-            "faces: raw=" + candidates.size + " max=" + rawMax + " decode=" +
-                (if (logits) "logits" else "probabilities") + " threshold=" + DETECT_SCORE +
-                " kept=" + thin(candidates, NMS_IOU).size,
+            "faces: raw=" + candidates.size + " max=" + rawMax + " max_p=" + sigmoid(rawMax) +
+                " decode=logits threshold=" + DETECT_SCORE +
+                " kept=" + thin(candidates, NMS_IOU).size + " iou_dropped=" + (candidates.size - thin(candidates, NMS_IOU).size),
         )
         return thin(candidates, NMS_IOU)
     }
@@ -396,6 +397,46 @@ object Vision {
         interpreter.run(buffer, output)
         return normalise(output[0])
     }
+
+    /** Biggest face first: the one nearest the phone is the one he means. */
+    fun bySize(faces: List<Face>): List<Face> = faces.sortedByDescending { it.box.width * it.box.height }
+
+    /**
+     * A detection whose centre is outside the frame is not a person standing in front of him: on a
+     * tight portrait the detector fires a few boxes on the edges, and counting those as faces is
+     * what made enrolment say «أرى أكثر من وجه» in front of one person.
+     */
+    fun insideFrame(face: Face, width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return true
+        val cx = (face.box.left + face.box.right) / 2f / width
+        val cy = (face.box.top + face.box.bottom) / 2f / height
+        return cx in 0.05f..0.95f && cy in 0.05f..0.95f
+    }
+
+    /**
+     * Two faces are two people only when they are close in size and their centres are far apart.
+     * Measured on real photographs: one face gives centres 0.005 to 0.25 of the frame apart, two
+     * faces side by side give 0.50, so the line sits at 0.4.
+     */
+    fun twoPeople(first: Face, second: Face, imageWidth: Int, imageHeight: Int): Boolean {
+        val a = first.box.width * first.box.height
+        val b = second.box.width * second.box.height
+        if (a <= 0f || b <= 0f || imageWidth <= 0) return false
+        val ratio = max(a, b) / min(a, b)
+        if (ratio < 0.6f || ratio > 1.6f) return false
+        val dx = (first.box.left + first.box.right) / 2f - (second.box.left + second.box.right) / 2f
+        val dy = (first.box.top + first.box.bottom) / 2f - (second.box.top + second.box.bottom) / 2f
+        val distance = sqrt(dx * dx + dy * dy)
+        return distance > imageWidth * 0.4f
+    }
+
+    /** The faces worth counting: inside the frame, biggest first. */
+    fun realFaces(faces: List<Face>, width: Int, height: Int): List<Face> {
+        val inside = faces.filter { insideFrame(it, width, height) }
+        return bySize(if (inside.isEmpty()) faces else inside)
+    }
+
+    fun area(face: Face): Float = face.box.width * face.box.height
 
     fun normalise(vector: FloatArray): FloatArray {
         var sum = 0.0
