@@ -132,6 +132,8 @@ class MainActivity : ComponentActivity() {
     private var frameEnglish = ""
     private var frameArabic = ""
     private var ttsUsed = ""
+    /** A sentence owed to him after this description, never over it. */
+    private var pendingNotice: String? = null
     /** How many sentences of the current description were already spoken while the model wrote. */
     private var streamedSpeech = 0
     private var spoken by mutableStateOf("")
@@ -342,28 +344,48 @@ class MainActivity : ComponentActivity() {
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             Button(
                 onClick = {
-                    val on = !localOn
-                    localOn = on
-                    Trace.event(context, "press: local-toggle " + on)
-                    Local.setEnabled(context, on)
-                    if (on) {
-                        val modelReady = Local.ready(context)
-                        status = if (modelReady) "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية."
-                        else "الوصف على الجهاز يحتاج نموذج الوصف. افتح التنزيلات ونزّله."
-                        if (!modelReady) screen = "downloads"
-                        // The translator fetches itself the first time the camera opens; no gate here.
-                        if (modelReady && !Translation.isReady(context)) {
-                            lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
-                        }
-                    } else {
-                        status = "الوصف على الجهاز مغلق. الوصف الآن من الخادم."
+                    // Three states, one button: he asked for the mixed mode and still wants the
+                    // manual choice to exist when he does not trust the network.
+                    val next = when (Describe.mode(context)) {
+                        Describe.AUTO -> Describe.CLOUD
+                        Describe.CLOUD -> Describe.DEVICE
+                        else -> Describe.AUTO
+                    }
+                    Describe.setMode(context, next)
+                    localOn = next == Describe.DEVICE
+                    Local.setEnabled(context, next == Describe.DEVICE)
+                    Trace.event(context, "press: describe-mode " + next)
+                    var line = when (next) {
+                        Describe.CLOUD -> "الوصف من الإنترنت دائماً."
+                        Describe.DEVICE -> "الوصف على الجهاز دائماً، بلا إنترنت."
+                        else -> "الوصف تلقائي: من الإنترنت إن وُجد، وعلى الجهاز إن لم يوجد."
+                    }
+                    val modelReady = Local.ready(context)
+                    if (next != Describe.CLOUD && !modelReady) {
+                        line = line + " لكن نموذج الوصف غير منزّل بعد."
+                        screen = "downloads"
+                    }
+                    status = line
+                    Speak.say(context, line)
+                    if (next != Describe.CLOUD && modelReady && !Translation.isReady(context)) {
+                        lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(60.dp),
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "وصف الصورة: تلقائي أو من الإنترنت أو على الجهاز"
+                    stateDescription = when (Describe.mode(context)) {
+                        Describe.CLOUD -> "من الإنترنت"
+                        Describe.DEVICE -> "على الجهاز"
+                        else -> "تلقائي"
+                    }
+                },
             ) {
                 Text(
-                    if (localOn) "الوصف على الجهاز بلا إنترنت: مفتوح"
-                    else "الوصف على الجهاز بلا إنترنت: مغلق",
+                    "الوصف: " + when (Describe.mode(context)) {
+                        Describe.CLOUD -> "من الإنترنت"
+                        Describe.DEVICE -> "على الجهاز"
+                        else -> "تلقائي"
+                    },
                     fontSize = 18.sp,
                 )
             }
@@ -1249,7 +1271,7 @@ class MainActivity : ComponentActivity() {
                     Trace.mark(this, "open-camera: bound")
                     // Warm what the first description will need, so the wait happens here and not
                     // in front of him with the camera pointed at something.
-                    if (Local.enabled(this) && Local.ready(this)) {
+                    if (Describe.mode(this) != Describe.CLOUD && Local.ready(this)) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val started = System.currentTimeMillis()
                             runCatching { Local.load(this@MainActivity) }
@@ -1364,6 +1386,11 @@ class MainActivity : ComponentActivity() {
             Speak.markDescriptionReady()
             sayDescription(this, answer)
         }
+        pendingNotice?.let { note ->
+            pendingNotice = null
+            Trace.mark(this, "speak: notice " + note.take(40))
+            Speak.sayNext(this, note)
+        }
         val faceLine = mergeFaces(faceJob)
         if (faceLine != null) {
             spoken = answer + "\n" + faceLine
@@ -1375,8 +1402,43 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun answer(bytes: ByteArray): String {
         streamedSpeech = 0
+        pendingNotice = null
         var text = ""
-        if (Local.enabled(this)) {
+        val mode = Describe.mode(this)
+        val modelReady = Local.ready(this)
+        val online = if (mode == Describe.CLOUD) true else Describe.online(this)
+        val side = Describe.choose(mode, online, Describe.quotaSpent(this), modelReady)
+        var device = side == Describe.DEVICE
+        var cloudTried = false
+        if (!device && mode == Describe.AUTO) {
+            // The mixed mode: the cloud gets its chance, and a failure is silent. He hears the
+            // description, never the attempt.
+            cloudTried = true
+            val startedAt = System.currentTimeMillis()
+            val cloud = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
+            val ms = System.currentTimeMillis() - startedAt
+            if (cloud.isNotBlank()) {
+                Describe.cloudAnswered()
+                Trace.event(this, "describe: mode=auto side=cloud ms=" + ms + " chars=" + cloud.length)
+                text = cloud
+            } else {
+                val code = Net.lastCode
+                Trace.event(
+                    this,
+                    "describe: mode=auto side=cloud failed code=" + code + " ms=" + ms +
+                        " model=" + modelReady,
+                )
+                pendingNotice = Describe.cloudFailed(this, code)
+                device = modelReady
+            }
+        } else {
+            Trace.event(
+                this,
+                "describe: mode=" + mode + " side=" + side + " online=" + online +
+                    " quota=" + Describe.quotaSpent(this) + " model=" + modelReady,
+            )
+        }
+        if (device) {
             // Never gate the work that makes the translator ready on it being ready already.
             if (!Local.ready(this)) {
                 frameStage = "files"
@@ -1479,7 +1541,7 @@ class MainActivity : ComponentActivity() {
                 return ""
             }
         }
-        if (text.isBlank()) {
+        if (text.isBlank() && !device && !cloudTried) {
             Trace.mark(this, "describe: worker path")
             text = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
             frameArabic = Arabic.cleanArabic(text)

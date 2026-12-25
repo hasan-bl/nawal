@@ -18,7 +18,7 @@ import org.json.JSONObject
  * one background thread, and it swallows every error. If the app can start, a line gets out.
  */
 object Trace {
-    private const val BASE = "https://nawal-proxy.hasanbelal2000.workers.dev"
+    internal const val BASE = "https://nawal-proxy.hasanbelal2000.workers.dev"
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val executor = Executors.newSingleThreadExecutor()
     private val client = OkHttpClient.Builder().build()
@@ -907,7 +907,7 @@ data class UpdateInfo(
 )
 
 object Net {
-    private const val BASE = "https://nawal-proxy.hasanbelal2000.workers.dev"
+    internal const val BASE = "https://nawal-proxy.hasanbelal2000.workers.dev"
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder().build()
 
