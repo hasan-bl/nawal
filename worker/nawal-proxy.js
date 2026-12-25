@@ -64,6 +64,9 @@ export default {
       if (url.pathname === "/nawal/version.json") {
         return serveVersionJson(request, env);
       }
+      if (url.pathname.startsWith("/nawal/models/")) {
+        return serveModel(request, env, url);
+      }
       if (url.pathname.startsWith("/nawal/")) {
         return serveApk(request, env, url);
       }
@@ -421,7 +424,16 @@ async function serveReport(request, env) {
   }
   const clip = (value, max) => String(value == null ? "" : value).slice(0, max);
   const day = damascusDay(new Date());
-  const allowed = await bumpCounter(env, day, "report:" + device.deviceId, 20);
+  const kind = clip(body.kind, 32);
+  // Trace mode posts one row per step, so a single session is dozens of rows. Trace rows get
+  // their own generous counter; everything else keeps the tight error budget.
+  const isTrace = kind === "trace";
+  const allowed = await bumpCounter(
+    env,
+    day,
+    (isTrace ? "trace:" : "report:") + device.deviceId,
+    isTrace ? 400 : 20,
+  );
   if (!allowed) return json({ ok: true, throttled: true }, 200);
   await env.DB.prepare(
     "INSERT INTO reports (day, device_id, app_version, model, path, kind, message, raw_excerpt, created_at) " +
@@ -432,7 +444,7 @@ async function serveReport(request, env) {
     clip(body.appVersion, 24),
     clip(body.model, 32),
     clip(body.path, 16),
-    clip(body.kind, 32),
+    kind,
     clip(body.message, 500),
     clip(body.rawExcerpt, 160),
     new Date().toISOString(),
@@ -652,6 +664,67 @@ async function releaseMetadata(version) {
     // fall through
   }
   return null;
+}
+
+/**
+ * The translator files, served from our own host. The app used to fetch these straight from
+ * huggingface.co, which answers with a 302 to a second host (us.aws.cdn.hf.co) that a Syrian
+ * mobile line can lose. The worker is reachable from the phone, so it fetches the file and
+ * streams it back at a stable path, passing Range through and pinning a long cache.
+ * Sizes and hashes below are the ones the app verifies on device.
+ */
+const MODEL_FILES = {
+  "encoder.onnx": {
+    url: "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/encoder_model_quantized.onnx",
+    size: 51773854,
+    sha256: "53c354d87ced44b39085fe8a46a25f09ea4578d442dbce9663f3977228f8a04e",
+  },
+  "decoder.onnx": {
+    url: "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/decoder_model_quantized.onnx",
+    size: 58707418,
+    sha256: "94e6bdf90866151787d014b7b77be0adb0f036418ee04d235ec01238aa8426b9",
+  },
+  "tokenizer.json": {
+    url: "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/tokenizer.json",
+    size: 6748848,
+    sha256: "109bb62e1c598287f5960616c869e15be54785a3c2906903dafe044241d50b61",
+  },
+};
+
+async function serveModel(request, env, url) {
+  const name = url.pathname.slice("/nawal/models/".length);
+  const spec = Object.prototype.hasOwnProperty.call(MODEL_FILES, name) ? MODEL_FILES[name] : null;
+  if (!spec) return fileError("الملف المطلوب غير موجود.", 404);
+
+  const headers = {};
+  const range = request.headers.get("range");
+  if (range) headers["range"] = range;
+
+  let upstream;
+  try {
+    upstream = await fetch(spec.url, { method: request.method, headers, redirect: "follow" });
+  } catch (error) {
+    return fileError("تعذّر الوصول إلى الملف من المصدر. جرّب بعد قليل.", 502);
+  }
+  if (upstream.status !== 200 && upstream.status !== 206) {
+    return fileError("تعذّر جلب الملف الآن. جرّب بعد قليل.", 502);
+  }
+
+  const out = new Headers();
+  for (const h of ["content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
+    const value = upstream.headers.get(h);
+    if (value) out.set(h, value);
+  }
+  if (upstream.status === 200 && !out.has("content-length")) out.set("content-length", String(spec.size));
+  if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
+  out.set("content-type", "application/octet-stream");
+  out.set("content-disposition", "attachment; filename=\"" + name + "\"");
+  out.set("cache-control", "public, max-age=2592000");
+
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers: out,
+  });
 }
 
 async function serveApk(request, env, url) {
