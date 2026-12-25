@@ -1,8 +1,8 @@
 {
-  "versionCode": 149,
-  "versionName": "2.6.1",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.1/Nawal-2.6.1.apk",
-  "size": 55167122,
-  "sha256": "7d557caf5485c5e49e83841babc088c192eea05bb61ecfc30443bdca54459a8e",
-  "notes": "البوابة ترفض فقط كلام واجهة التطبيق، وحذف نموذج 500 بعد التأكد من 450."
+  "versionCode": 150,
+  "versionName": "2.6.2",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.2/Nawal-2.6.2.apk",
+  "size": 62690831,
+  "sha256": "907f78ef9bd4885e5471f7db174c27bdd27c213e13de9e31ca388e4e7e514b4d",
+  "notes": "صوت عصبي عربي على الجهاز، صوت أندرويد احتياطاً، زرّا سرعة، وتنزيل الصوت بشريط تقدم."
 }
