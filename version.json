@@ -1,8 +1,8 @@
 {
-  "versionCode": 155,
-  "versionName": "2.7.0",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.0/Nawal-2.7.0.apk",
-  "size": 77673917,
-  "sha256": "aa75d51731ed13192a3ceb5b95ac226ff495db7ec449b9fc8360a59ac891a82c",
-  "notes": "التعرف على الوجوه على الجهاز: من أمامي؟، تسجيل الأشخاص بالأسماء، وزر تفعيل. الوجوه تبقى على الهاتف ولا تُحفظ صور."
+  "versionCode": 156,
+  "versionName": "2.7.1",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.1/Nawal-2.7.1.apk",
+  "size": 77675801,
+  "sha256": "ccd0b20c8344e0518776aee9dd0bb7bce8315f403844378cb9c1b277c673f10b",
+  "notes": "جيشو لا يقرأ نصوص التطبيق: الأزرار فقط. فواصل 4 و5 ثوانٍ، وسرعة النطق 1.4 مع أسرع وأبطأ."
 }
