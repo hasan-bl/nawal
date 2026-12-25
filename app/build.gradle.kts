@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 136
-        versionName = "2.2.1"
+        versionCode = 137
+        versionName = "2.2.2"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 

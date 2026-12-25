@@ -22,7 +22,10 @@ object Local {
     const val FILE_NAME = "SmolVLM2-500M.litertlm"
     const val SIZE = 363_085_824L
     const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
+    // Our own worker first: it passes Range through, so a resume works there too. HuggingFace and
+    // the mirror behind it, for the day the worker is down.
     private val URLS = listOf(
+        "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
         "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
         "https://hf-mirror.com/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
     )
