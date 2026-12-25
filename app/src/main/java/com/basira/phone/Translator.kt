@@ -150,8 +150,9 @@ object Translator {
             loadTokenizer(tokenizer(context))
             val environment = OrtEnvironment.getEnvironment()
             env = environment
-            // Half the cores, capped at four: ONNX saturates badly on a phone if it takes them all.
-            val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+            // Two threads, as in 2.2.2: more threads than that oversubscribed his phone's cores and
+            // made translation slower, not faster.
+            val threads = 2
             Trace.mark(context, "translator: threads=" + threads)
             val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads) }
             encoderSession = environment.createSession(encoder(context).absolutePath, options)

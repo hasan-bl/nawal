@@ -200,6 +200,9 @@ object Speak {
     @Volatile var speaking = false
         private set
 
+    private val finishedCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Long) -> Unit>()
+    private val utteranceStart = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     private const val PREFS = "nawal_voice"
     private const val KEY_ENGINE = "engine"
     private const val KEY_VOICE = "voice"
@@ -305,8 +308,16 @@ object Speak {
                 runCatching { instance.setAudioAttributes(attributes(stream(context))) }
                 runCatching {
                     instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) { speaking = true }
-                        override fun onDone(utteranceId: String?) { speaking = false }
+                        override fun onStart(utteranceId: String?) {
+                            speaking = true
+                            if (utteranceId != null) utteranceStart[utteranceId] = System.currentTimeMillis()
+                        }
+                        override fun onDone(utteranceId: String?) {
+                            speaking = false
+                            val callback = utteranceId?.let { finishedCallbacks.remove(it) }
+                            val began = utteranceId?.let { utteranceStart.remove(it) }
+                            if (callback != null && began != null) callback(System.currentTimeMillis() - began)
+                        }
                         @Deprecated("older API")
                         override fun onError(utteranceId: String?) { speaking = false }
                         override fun onError(utteranceId: String?, errorCode: Int) { speaking = false }
@@ -348,6 +359,17 @@ object Speak {
      * A short number for a download in progress. It waits its turn: if a description is being
      * spoken, the number is dropped rather than cutting it off.
      */
+    /** Speaks [text] and reports how long the speech took, so the frame trace can include it. */
+    fun sayTimed(context: Context, text: String, onSpoken: (Long) -> Unit) {
+        if (text.isBlank()) return
+        runCatching {
+            if (tts == null) start(context)
+            val id = "nawal-t-" + System.currentTimeMillis()
+            finishedCallbacks[id] = onSpoken
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        }.onFailure { onSpoken(0L) }
+    }
+
     fun progress(context: Context, text: String) {
         if (speaking) return
         runCatching {
