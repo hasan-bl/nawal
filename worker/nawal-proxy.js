@@ -601,7 +601,7 @@ async function serveReport(request, env) {
     clip(body.model, 32),
     path,
     kind,
-    clip(body.message, 500),
+    clip(body.message, 4000),
     clip(body.rawExcerpt, 160),
     new Date().toISOString(),
   ).run();
