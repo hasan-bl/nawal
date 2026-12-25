@@ -24,6 +24,13 @@ const MODELS = [
   "gemini-flash-latest",
 ];
 const API_VERSIONS = ["v1beta", "v1"];
+// Text to speech: one description at a time, never a book. Kept on v1beta because the TTS
+// models answer 404 on v1.
+const TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+const TTS_API_VERSION = "v1beta";
+const TTS_MAX_CHARS = 600;
+const TTS_VOICE = "Kore";
+const TTS_MS = 20_000;
 const MAX_BYTES = 6 * 1024 * 1024;
 const PER_MODEL_MS = 12_000;
 const TOTAL_MS = 30_000;
@@ -83,6 +90,10 @@ export default {
     }
     if (url.pathname === "/nawal/redeem") {
       return redeemCode(request, env);
+    }
+
+    if (url.pathname === "/nawal/tts") {
+      return serveTts(request, env);
     }
 
     const gate = await authorizeRequest(request, env);
@@ -396,6 +407,10 @@ const CONFIG = {
   devicePerMinute: 10,
   registrationsPerIpDay: 3,
   registrationsPerDay: 50,
+  // Speech is counted apart from descriptions: a device may run out of one and keep the other.
+  ttsPerDay: 300,
+  ttsGlobalPerDay: 400,
+  ttsPerMinute: 6,
 };
 
 function cfg(env, key) {
@@ -749,6 +764,225 @@ async function redeemCode(request, env) {
     validUntil: until,
     text: `تم التفعيل. حصتك ${units} طلب يومياً لمدة ${days} يوم.`,
   }, 200);
+}
+
+
+// ---------------------------------------------------------------- speech
+
+/**
+ * Arabic text in, a WAV file out, on the same keys and the same cooldowns as a description.
+ * Its own daily counters live under "tts:<device>" and "tts:global" in reg_daily, so speech
+ * never eats the description quota and the other way round.
+ */
+async function serveTts(request, env) {
+  if (!env.DB) return json({ error: "unavailable" }, 503);
+  const gate = await authorizeRequest(request, env);
+  if (!gate.ok) return gate.response;
+
+  const day = damascusDay(new Date());
+  const now = new Date();
+
+  const bucket = minuteBucket(now);
+  const ttsDevice = "tts:" + gate.deviceId;
+  await env.DB.prepare(
+    "INSERT INTO rate_minute (bucket, device_id, count) VALUES (?, ?, 0) ON CONFLICT(bucket, device_id) DO NOTHING",
+  ).bind(bucket, ttsDevice).run();
+  const rate = await env.DB.prepare(
+    "UPDATE rate_minute SET count = count + 1 WHERE bucket = ? AND device_id = ? RETURNING count",
+  ).bind(bucket, ttsDevice).first();
+  if (rate && Number(rate.count) > cfg(env, "ttsPerMinute")) {
+    return tooMany("طلبات صوت كثيرة بسرعة. استنى دقيقة وجرّب.", 60);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return spoken("الجسم ليس JSON صالحاً");
+  }
+  const text = String(body.text || "").replace(/\s+/g, " ").trim();
+  if (!text) return spoken("لا يوجد نص لأقرأه.");
+  if (text.length > TTS_MAX_CHARS) {
+    return spoken(`النص طويل على الصوت (${text.length} حرفاً، الحد ${TTS_MAX_CHARS}).`);
+  }
+  const voice = /^[A-Za-z]{3,20}$/.test(String(body.voice || "")) ? String(body.voice) : TTS_VOICE;
+
+  const deviceOk = await bumpCounter(env, day, ttsDevice, cfg(env, "ttsPerDay"));
+  if (!deviceOk) {
+    const wait = secondsToMidnight(now);
+    return tooMany(`خلصت حصة الصوت اليومية (${cfg(env, "ttsPerDay")} مقطع). بتتجدد بعد ${arabicWait(wait)}.`, wait);
+  }
+  const globalOk = await bumpCounter(env, day, "tts:global", cfg(env, "ttsGlobalPerDay"));
+  if (!globalOk) {
+    const wait = secondsToMidnight(now);
+    return tooMany(`وصل الصوت حدّه اليومي. بترجع بعد ${arabicWait(wait)}.`, wait);
+  }
+
+  const keys = apiKeys(env);
+  if (!keys.length) return spoken("لا يوجد مفتاح مهيأ للخدمة.");
+  const ids = [];
+  for (const key of keys) ids.push(await keyId(key));
+  const cooled = await activeCooldowns(env);
+
+  const started = Date.now();
+  const attempts = [];
+  for (const model of TTS_MODELS) {
+    for (let k = 0; k < keys.length; k += 1) {
+      if (Date.now() - started > TTS_MS) break;
+      if (cooled.has(ids[k] + "|" + model)) continue;
+      const budget = Math.max(3_000, TTS_MS - (Date.now() - started));
+      const attempt = await callTts(env, keys[k], model, text, voice, budget);
+      if (attempt.ok) {
+        await recordModelOk(env, model);
+        const ms = Date.now() - started;
+        return new Response(attempt.audio, {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "content-length": String(attempt.audio.byteLength),
+            "cache-control": "no-store",
+            "x-tts-model": model,
+            "x-tts-voice": voice,
+            "x-tts-ms": String(ms),
+            "x-tts-chars": String(text.length),
+            "x-tts-usage": String(attempt.usage || "").slice(0, 200),
+          },
+        });
+      }
+      attempts.push({ model, key: k + 1, status: attempt.status, detail: attempt.detail });
+      if (attempt.status === 400) {
+        return spoken(`رفض الصوت رمز ${attempt.status}: ${attempt.detail}`);
+      }
+      if (attempt.status === 401 || attempt.status === 403) {
+        cooled.add(ids[k] + "|" + model);
+        await coolDown(env, ids[k], model, new Date(Date.now() + 3_600_000).toISOString(), "key rejected " + attempt.status);
+        continue;
+      }
+      if (attempt.status === 429) {
+        cooled.add(ids[k] + "|" + model);
+        await coolDown(env, ids[k], model, coolUntil(attempt.detail), "quota " + attempt.status);
+        await recordModelLimit(env, model, attempt.detail);
+        continue;
+      }
+      if (attempt.status >= 500 && Date.now() - started < TTS_MS - 2_000) {
+        await sleep(RETRY_DELAY_MS);
+        const again = await callTts(env, keys[k], model, text, voice, Math.max(3_000, TTS_MS - (Date.now() - started)));
+        if (again.ok) {
+          await recordModelOk(env, model);
+          const ms = Date.now() - started;
+          return new Response(again.audio, {
+            status: 200,
+            headers: {
+              "content-type": "audio/wav",
+              "content-length": String(again.audio.byteLength),
+              "cache-control": "no-store",
+              "x-tts-model": model,
+              "x-tts-voice": voice,
+              "x-tts-ms": String(ms),
+              "x-tts-chars": String(text.length),
+              "x-tts-usage": String(again.usage || "").slice(0, 200),
+            },
+          });
+        }
+        attempts.push({ model, key: k + 1, status: again.status, detail: again.detail });
+      }
+    }
+  }
+
+  const lastDetail = attempts.length ? attempts[attempts.length - 1].detail : "no attempt";
+  return spoken(`تعذّر توليد الصوت الآن: ${lastDetail}`);
+}
+
+/**
+ * One speech request. The speech endpoint answers on v1beta and returns a complete WAV in
+ * steps[].content[].data; older shapes returned inlineData on generateContent, so both are tried
+ * and whichever answers is the one that counts.
+ */
+async function callTts(env, key, model, text, voice, budgetMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1_000, budgetMs));
+  const base = `https://generativelanguage.googleapis.com/${TTS_API_VERSION}`;
+  const payloads = [
+    {
+      url: `${base}/interactions`,
+      body: JSON.stringify({
+        model,
+        input: [{ type: "user_input", content: [{ type: "text", text }] }],
+        response_format: { type: "audio", mime_type: "audio/wav", sample_rate: 24000 },
+        generation_config: { speech_config: [{ voice }] },
+      }),
+    },
+    {
+      url: `${base}/models/${model}:generateContent`,
+      body: JSON.stringify({
+        contents: [{ parts: [{ text }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+        },
+      }),
+    },
+  ];
+  try {
+    let last = { ok: false, status: 0, detail: "no attempt" };
+    for (const payload of payloads) {
+      const response = await fetch(payload.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: payload.body,
+        signal: controller.signal,
+      });
+      const raw = await response.text();
+      if (!response.ok) {
+        last = { ok: false, status: response.status, detail: raw.slice(0, 240) };
+        if (response.status !== 404) return last;
+        continue;
+      }
+      const found = extractAudio(raw);
+      if (!found) {
+        last = { ok: false, status: 502, detail: raw.slice(0, 240) };
+        continue;
+      }
+      return { ok: true, audio: found.audio, usage: found.usage };
+    }
+    return last;
+  } catch (error) {
+    const aborted = error && error.name === "AbortError";
+    return { ok: false, status: aborted ? 504 : 502, detail: String(error).slice(0, 200) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Pulls the first audio payload out of either response shape and hands back bytes, not base64. */
+function extractAudio(raw) {
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const blobs = [];
+  const steps = Array.isArray(data.steps) ? data.steps : [];
+  for (const step of steps) {
+    const content = Array.isArray(step && step.content) ? step.content : [];
+    for (const item of content) {
+      if (item && typeof item.data === "string" && item.data.length > 64) blobs.push(item.data);
+    }
+  }
+  const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+  for (const candidate of candidates) {
+    const parts = (candidate && candidate.content && candidate.content.parts) || [];
+    for (const part of parts) {
+      const inline = part && (part.inlineData || part.inline_data);
+      if (inline && typeof inline.data === "string") blobs.push(inline.data);
+    }
+  }
+  if (!blobs.length) return null;
+  const binary = atob(blobs[0]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return { audio: bytes, usage: data.usageMetadata || data.usage || null };
 }
 
 function fileError(message, status) {
