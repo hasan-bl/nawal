@@ -1,8 +1,8 @@
 {
-  "versionCode": 158,
-  "versionName": "2.7.3",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.3/Nawal-2.7.3.apk",
-  "size": 69442326,
-  "sha256": "84e459ac2281e11734e97274ca7da8a2c978a2b0ba54573fc0117da147503139",
-  "notes": "إصلاح التوقف عند تسجيل شخص، شاشات قابلة للتمرير فلا تختفي الأزرار، قائمة الأصوات تعود، ونطق أطول مهلة. الاسم صار إِبْصَار."
+  "versionCode": 159,
+  "versionName": "2.7.4",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.4/Nawal-2.7.4.apk",
+  "size": 69443390,
+  "sha256": "bc3b4b1232afdaa5de34787707d196a2a7cf138a23b4fc49dc2d1a069fe60620",
+  "notes": "إصلاح كشف الوجوه: كان النسخ إلى مُخرَج الكشف يفشل فلا يُرى أي وجه. الآن كل مُخرَج بمخزنه الصحيح، وسجل يحمل شكل كل مُخرج وأعلى درجة."
 }
