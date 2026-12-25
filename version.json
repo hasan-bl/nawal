@@ -1,8 +1,8 @@
 {
-  "versionCode": 144,
-  "versionName": "2.5.4",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.4/Nawal-2.5.4.apk",
-  "size": 55141354,
-  "sha256": "2112657f74edf43ddf13d16ec22cf0b706260bcda6a82757dc3d2a9b8e3fdd34",
-  "notes": "إصلاح تجهيز المترجم: لا يُشترط أن يكون جاهزاً ليجري تجهيزه، وفشله يُقال مرة."
+  "versionCode": 145,
+  "versionName": "2.5.5",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.5/Nawal-2.5.5.apk",
+  "size": 55150974,
+  "sha256": "6d3062010f631ce2caec2576dfd031de3aedb906d93bcd9df23276fa972187c9",
+  "notes": "تمهيدات مقطوعة تُزال، 34 رمزاً، أدنى مدة 6 ثوانٍ، دقة 256 و320 وقياس سرعة."
 }
