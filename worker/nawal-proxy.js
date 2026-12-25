@@ -1091,12 +1091,12 @@ const VOICE_ASSET_RE = /(voice|sawt|نطق|صوت)/i;
 // Pinned so the route never depends on api.github.com, which rate-limits shared egress. A newer
 // release is picked up from voice/version.json in the repo when the build team commits it.
 const VOICE_RELEASE = {
-  tag: "voice-v1.0.3",
-  asset: "NawalVoice-1.0.3.apk",
-  version: "1.0.3",
-  versionCode: 4,
-  size: 9617455,
-  sha256: "091c00efa7c09d8e7fd2f94611a19d8ac0319fcf7f985c5eea1f6d4aa87fb072",
+  tag: "voice-v1.0.4",
+  asset: "NawalVoice-1.0.4.apk",
+  version: "1.0.4",
+  versionCode: 5,
+  size: 9622763,
+  sha256: "a39ecd58eeef1620fb7733b49124c903c7273aae4d5a4c4dc097057c76c82456",
 };
 const VOICE_EXPECTED_SIZE = 9613743;
 
@@ -1176,35 +1176,77 @@ async function voiceAsset(env) {
       version: String(env.VOICE_VERSION || VOICE_RELEASE.version),
       versionCode: Number(env.VOICE_VERSION_CODE || VOICE_RELEASE.versionCode),
       digest: String(env.VOICE_SHA256 || VOICE_RELEASE.sha256),
+      source: "env",
     };
   }
 
   // A committed voice/version.json wins, so a new release needs no worker change.
-  let declared = null;
-  try {
-    const res = await fetch(`https://raw.githubusercontent.com/${REPO}/main/voice/version.json`, {
-      headers: { "cache-control": "no-cache", "user-agent": "nawal-proxy" },
-    });
-    if (res.ok) declared = await res.json();
-  } catch (error) {
-    declared = null;
-  }
-
-  const tag = String((declared && (declared.tag || declared.release)) || VOICE_RELEASE.tag);
-  const asset = String((declared && declared.asset) || VOICE_RELEASE.asset);
-  const version = String((declared && declared.versionName) || VOICE_RELEASE.version);
-  const size = Number((declared && declared.size) || VOICE_RELEASE.size);
-  const sha256 = String((declared && declared.sha256) || VOICE_RELEASE.sha256).toLowerCase();
-  const versionCode = Number((declared && declared.versionCode) || VOICE_RELEASE.versionCode);
+  const declared = await declaredVoiceRelease();
+  // All or nothing: a half-filled file would pair one release's size with another's sha256, and
+  // the app would then reject a download that is actually fine. Nothing usable means the pinned
+  // release, never a guess.
+  const spec = voiceSpec(declared);
+  const chosen = spec || VOICE_RELEASE;
   return {
-    url: `https://github.com/${REPO}/releases/download/${tag}/${asset}`,
-    name: asset,
-    size,
-    tag,
-    version,
-    versionCode,
-    digest: sha256,
+    url: `https://github.com/${REPO}/releases/download/${chosen.tag}/${chosen.asset}`,
+    name: chosen.asset,
+    size: chosen.size,
+    tag: chosen.tag,
+    version: chosen.version,
+    versionCode: chosen.versionCode,
+    digest: chosen.sha256,
+    source: spec ? "file" : "pinned",
   };
+}
+
+/**
+ * The committed voice/version.json. raw.githubusercontent.com can keep answering 404 for a file
+ * that was committed seconds ago (the miss gets cached), so a 404 is retried once and then asked
+ * for through the contents API, which sees the commit at once. null means nothing usable: the
+ * caller keeps the pinned release rather than serving a version it could not verify.
+ */
+async function declaredVoiceRelease() {
+  const raw = `https://raw.githubusercontent.com/${REPO}/main/voice/version.json`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(raw, { headers: { "cache-control": "no-cache", "user-agent": "nawal-proxy" } });
+      if (res.ok) return await res.json();
+      if (res.status !== 404) return null;
+    } catch (error) {
+      // Network trouble on this attempt: wait and try once more.
+    }
+    if (attempt === 0) await sleep(600);
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/contents/voice/version.json`, {
+      headers: { accept: "application/vnd.github+json", "user-agent": "nawal-proxy" },
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!body || body.encoding !== "base64" || typeof body.content !== "string") return null;
+    const binary = atob(body.content.replace(/\s+/g, ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch (error) {
+    return null;
+  }
+}
+
+/** A committed voice/version.json is trusted only when it describes a complete release. */
+function voiceSpec(declared) {
+  if (!declared || typeof declared !== "object") return null;
+  const tag = String(declared.tag || declared.release || "").trim();
+  const asset = String(declared.asset || "").trim();
+  const version = String(declared.versionName || "").trim();
+  const size = Number(declared.size || 0);
+  const sha256 = String(declared.sha256 || "").replace(/^sha256:/i, "").toLowerCase();
+  const versionCode = Number(declared.versionCode || 0);
+  if (!/^voice[-_]/i.test(tag)) return null;
+  if (!asset || !VERSION_RE.test(version)) return null;
+  if (!(size > 0) || !(versionCode > 0)) return null;
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+  return { tag, asset, version, size, sha256, versionCode };
 }
 
 /** "voice-1.2.0" or "v1.2.0" or "SawtNawal-1.2.0.apk" all give "1.2.0". */
@@ -1227,7 +1269,7 @@ async function serveVoiceVersion(env) {
     sha256: /^[0-9a-f]{64}$/.test(sha256) ? sha256 : null,
     url: "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/voice/latest.apk",
     apk: asset.name,
-  }, 200, { "cache-control": "public, max-age=60" });
+  }, 200, { "cache-control": "public, max-age=60", "x-voice-source": String(asset.source || "") });
 }
 
 async function serveVoiceApk(request, env) {
@@ -1256,6 +1298,7 @@ async function serveVoiceApk(request, env) {
   out.set("content-disposition", `attachment; filename="${asset.name}"`);
   out.set("cache-control", "public, max-age=60");
   out.set("x-voice-version", String(asset.version || ""));
+  out.set("x-voice-source", String(asset.source || ""));
   return new Response(request.method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     headers: out,
@@ -1335,10 +1378,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function json(value, status) {
+function json(value, status, headers) {
   return new Response(JSON.stringify(value), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: Object.assign({ "content-type": "application/json; charset=utf-8" }, headers || {}),
   });
 }
 
@@ -1360,3 +1403,4 @@ function sameSecret(given, expected) {
   }
   return diff === 0;
 }
+
