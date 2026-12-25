@@ -741,6 +741,19 @@ class MainActivity : ComponentActivity() {
             ) { Text("جرّب الصوت", fontSize = 18.sp) }
             Button(
                 onClick = {
+                    Trace.event(context, "press: neural-test")
+                    status = if (!NeuralTts.ready(context)) "الصوت العصبي يحتاج تنزيلاً أولاً"
+                    else "أجرّب الصوت العصبي"
+                    lifecycleScope.launch {
+                        if (!NeuralTts.ready(context)) return@launch
+                        val ms = NeuralTts.speak(context, "أمامك باب خشبي مفتوح، وعلى يمينك طاولة صغيرة وعليها كوب زجاجي.")
+                        status = if (ms >= 0) "توليد الصوت العصبي: " + ms + " مللي ثانية" else "تعذّر التوليد"
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("جرّب الصوت العصبي", fontSize = 18.sp) }
+            Button(
+                onClick = {
                     val next = (Speak.rate(context) - 0.1f).coerceAtLeast(0.5f)
                     Speak.setRate(context, next)
                     Trace.event(context, "press: rate " + next)

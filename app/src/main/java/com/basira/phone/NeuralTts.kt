@@ -36,6 +36,8 @@ object NeuralTts {
     )
 
     private var tts: OfflineTts? = null
+    private var player: AudioTrack? = null
+    private var playerThread: Thread? = null
     private var loadedSpeed = 0f
     private var loaded = false
 
@@ -185,25 +187,48 @@ object NeuralTts {
         val generated = System.currentTimeMillis() - startedAt
         if (audio.samples.isEmpty()) return@withContext -1L
         val audioMs = audio.samples.size * 1000 / audio.sampleRate
-        // Playback runs on its own thread: the camera loop must not wait for the sentence to finish.
-        Thread {
-            runCatching { play(audio.samples, audio.sampleRate) }.onFailure { failure ->
+        // One voice at a time: a new description stops the previous one instead of talking over it.
+        stopPlaying()
+        val samples = audio.samples
+        val rate = audio.sampleRate
+        val thread = Thread {
+            val startedPlaying = System.currentTimeMillis()
+            val result = runCatching { play(samples, rate) }.getOrElse { failure ->
                 Trace.event(context, "tts: play failed " + failure.javaClass.simpleName)
+                PlayResult(0, 0)
             }
-        }.start()
-        Trace.event(
-            context,
-            "tts: neural gen=" + generated + "ms chars=" + text.length +
-                " speed=" + speed(context) + " audio=" + audioMs + "ms",
-        )
+            Trace.event(
+                context,
+                "tts: neural gen=" + generated + "ms chars=" + text.length +
+                    " speed=" + speed(context) + " rate=" + rate + " format=pcm16 mono" +
+                    " expected=" + audioMs + "ms played=" + result.playedMs + "ms" +
+                    " written=" + result.writtenMs + "ms" +
+                    " startDelay=" + (startedPlaying - startedAt) + "ms",
+            )
+        }
+        thread.name = "nawal-tts"
+        playerThread = thread
+        thread.start()
         generated
     }
 
-    /** Plays the samples on a fresh AudioTrack and waits for the utterance to finish. */
-    private fun play(samples: FloatArray, sampleRate: Int): Boolean {
+    private data class PlayResult(val writtenMs: Long, val playedMs: Long)
+
+    /**
+     * Plays the whole utterance and waits for the playback head to reach the end before releasing.
+     * Cutting the tail, or starting the next sentence on top of the previous one, is what turns a
+     * good voice into something he cannot understand.
+     */
+    private fun play(samples: FloatArray, sampleRate: Int): PlayResult {
         val pcm = ShortArray(samples.size) { index ->
             (samples[index].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
         }
+        val minBuffer = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val bufferSize = if (minBuffer > 0) minBuffer * 4 else 16384
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -219,22 +244,44 @@ object NeuralTts {
                     .build(),
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(pcm.size * 2, 8192))
+            .setBufferSizeInBytes(bufferSize)
             .build()
+        player = track
+        val startedAt = System.currentTimeMillis()
         track.play()
         var offset = 0
-        val block = 2048
-        while (offset < pcm.size) {
+        val block = 1024
+        while (offset < pcm.size && !Thread.currentThread().isInterrupted) {
             val count = minOf(block, pcm.size - offset)
             val written = track.write(pcm, offset, count)
             if (written <= 0) break
             offset += written
         }
-        // Let the buffer drain before releasing, or the end of the sentence is cut.
-        Thread.sleep(minOf(1500L, pcm.size * 1000L / sampleRate / 4))
+        val writtenMs = (System.currentTimeMillis() - startedAt)
+        // Wait for the audio to actually leave the buffer, then release. No tail is cut.
+        val expectedMs = pcm.size * 1000L / sampleRate
+        val deadline = System.currentTimeMillis() + expectedMs + 2000
+        while (System.currentTimeMillis() < deadline) {
+            val head = runCatching { track.playbackHeadPosition }.getOrDefault(0)
+            if (head >= pcm.size) break
+            Thread.sleep(20)
+        }
+        val playedMs = System.currentTimeMillis() - startedAt
         runCatching { track.stop() }
         runCatching { track.release() }
-        return offset >= pcm.size
+        if (player === track) player = null
+        return PlayResult(writtenMs, playedMs)
+    }
+
+    /** Stops whatever is being said right now, if anything. */
+    fun stopPlaying() {
+        runCatching { player?.pause() }
+        runCatching { player?.flush() }
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        playerThread?.interrupt()
+        playerThread = null
     }
 
     fun state(context: Context): String = when {
