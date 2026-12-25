@@ -31,9 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -78,6 +75,7 @@ class MainActivity : ComponentActivity() {
     private var frameStage = "ok"
     private var frameError = ""
     private var frameLength = "short"
+    private var frameEdge = 0
     private var spoken by mutableStateOf("")
     private var rateWarned = false
     private var loop: Job? = null
@@ -142,13 +140,10 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
             Text(text = status, color = Color.White, fontSize = 20.sp)
-            // The only node his screen reader is told to announce by itself: the description.
-            Text(
-                text = spoken,
-                color = Color.White,
-                fontSize = 20.sp,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
+            // No live region anywhere in this app. The description is spoken by our own TTS and
+            // nothing else is announced by itself: his screen reader reads a line only when he
+            // swipes to it.
+            Text(text = spoken, color = Color.White, fontSize = 20.sp)
             Button(
                 onClick = {
                     Trace.event(context, "press: describe")
@@ -288,12 +283,7 @@ class MainActivity : ComponentActivity() {
         val modelPart = Local.partialBytes(context)
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("التنزيلات", color = Color.White, fontSize = 26.sp)
-            Text(
-                text = status,
-                color = Color.White,
-                fontSize = 18.sp,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
+            Text(text = status, color = Color.White, fontSize = 18.sp)
             Text(
                 text = when {
                     modelReady -> "نموذج الوصف: موجود"
@@ -433,12 +423,7 @@ class MainActivity : ComponentActivity() {
     private fun LogScreen(context: android.content.Context) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("السجل", color = Color.White, fontSize = 26.sp)
-            Text(
-                text = status,
-                color = Color.White,
-                fontSize = 16.sp,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
+            Text(text = status, color = Color.White, fontSize = 16.sp)
             Text(text = Translator.state(context), color = Color.White, fontSize = 16.sp)
             Button(
                 onClick = {
@@ -634,6 +619,8 @@ class MainActivity : ComponentActivity() {
         status = "ألتقط الصورة"
         val captureStartedAt = System.currentTimeMillis()
         val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
+            // A cancelled coroutine is a normal stop (he pressed stop), not a failed frame.
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
             Trace.mark(this, "describe: capture failed " + failure.javaClass.simpleName)
             frameStage = "capture"
             frameError = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(60)
@@ -646,6 +633,7 @@ class MainActivity : ComponentActivity() {
         Trace.mark(this, "capture: ms=" + frameCaptureMs)
         val raw = withContext(Dispatchers.IO) { file.readBytes() }
         val edge = Photo.edge(this)
+        frameEdge = edge
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
         Trace.mark(this, "photo: edge=" + edge + " bytes=" + bytes.size)
         file.delete()
@@ -694,23 +682,19 @@ class MainActivity : ComponentActivity() {
                 val modelMs = System.currentTimeMillis() - modelStartedAt
                 frameModelMs = modelMs
                 Trace.mark(this@MainActivity, "local: model done ms=" + modelMs + " chars=" + rawEnglish.length)
-                val garbage = Arabic.garbage(rawEnglish)
-                if (garbage.isNotEmpty()) {
+                // Strip the noise, cut the preamble out of the sentence, keep the description.
+                val stripped = Arabic.stripNoise(rawEnglish)
+                val cleaned = Arabic.cleanEnglish(stripped)
+                val english = Arabic.trimIncomplete(
+                    if (Local.detailed(this)) cleaned else Arabic.firstSentence(cleaned),
+                )
+                Trace.mark(this, "local: after filter chars=" + english.length)
+                if (!Arabic.usable(english)) {
                     frameStage = "gate"
-                    frameError = garbage + ": " + rawEnglish.take(60)
+                    frameError = "unusable: " + rawEnglish.take(60)
                     reportFrame()
                     status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
                     spoken = status
-                    return ""
-                }
-                val cleaned = Arabic.cleanEnglish(rawEnglish)
-                val english = Arabic.trimIncomplete(if (Local.detailed(this)) cleaned else Arabic.firstSentence(cleaned))
-                Trace.mark(this@MainActivity, "local: after filter chars=" + english.length)
-                if (english.isBlank()) {
-                    frameStage = "filter"
-                    frameError = "model said: " + rawEnglish.take(80)
-                    status = "لم أستطع وصف ما أمامي"
-                    status = "لم أستطع وصف ما أمامي هذه المرة. أعد المحاولة."
                     return ""
                 }
                 if (english.isNotBlank()) {
@@ -765,6 +749,7 @@ class MainActivity : ComponentActivity() {
             this,
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
+                " edge=" + frameEdge + " cache=" + Translator.cacheHits + "/" + (Translator.cacheHits + Translator.cacheMisses) +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError),
         )
     }

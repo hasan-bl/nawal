@@ -163,7 +163,7 @@ object Photo {
 
     /** The edge he chose: 384 fast, 640 default, 1024 accurate. Smaller is much faster. */
     fun edge(context: Context): Int {
-        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "640")
+        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "384")
         return when (value) {
             "384" -> 384
             "1024" -> 1024

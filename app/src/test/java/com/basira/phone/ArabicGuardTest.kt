@@ -64,6 +64,35 @@ class ArabicGuardTest {
     }
 
     @Test
+    fun theRealFailuresFromHisTraceAreKept() {
+        // Every one of these was rejected by the gate in 2.5.0 and is a good description.
+        val samples = listOf(
+            "Here is a screen capture of a scene: The scene shows a wooden table.",
+            "The image shows a man wearing a brown jacket, standing in a room.",
+            "The image shows a view of a room, possibly a bedroom.",
+            "In the image, there is a person wearing a white shirt.",
+            "The scene shows a black cloth with golden patterns on a table.",
+        )
+        samples.forEach { sample ->
+            val english = Arabic.trimIncomplete(Arabic.cleanEnglish(Arabic.stripNoise(sample)))
+            println("TRACE '" + sample + "' -> '" + english + "' usable=" + Arabic.usable(english))
+            assertTrue("kept a description from: " + sample, Arabic.usable(english))
+            assertFalse("no preamble left in: " + english, english.lowercase().startsWith("the image shows"))
+            assertFalse("no screen capture left in: " + english, english.lowercase().contains("screen capture"))
+        }
+    }
+
+    @Test
+    fun markupOnlyIsRejected() {
+        val junk = listOf("![Room Screenshot](http://example.com/a.png)", "```<!DOCTYPE html>```", "&#x2026;")
+        junk.forEach { sample ->
+            val english = Arabic.trimIncomplete(Arabic.cleanEnglish(Arabic.stripNoise(sample)))
+            println("TRACE junk '" + sample + "' -> '" + english + "' usable=" + Arabic.usable(english))
+            assertFalse("should be rejected: " + sample, Arabic.usable(english))
+        }
+    }
+
+    @Test
     fun aMostlyLatinSentenceIsRecognisedAsFailed() {
         val share = Arabic.latinShare("The image quality is good today")
         println("TRACE latinShare=" + share)

@@ -12,6 +12,19 @@ object Arabic {
 
     /** Openers that add nothing: they are cut before the sentence is translated. */
     private val PREAMBLE = listOf(
+        "here is a screen capture of",
+        "here is a screenshot of",
+        "here is a description of",
+        "here is what i see",
+        "screen capture of",
+        "screenshot of",
+        "the scene shows",
+        "the scene contains",
+        "the scene depicts",
+        "in the image, there is",
+        "in the image there is",
+        "in this image, there is",
+        "in the picture, there is",
         "in front of you there is",
         "in front of you, there is",
         "in front of you",
@@ -99,7 +112,16 @@ object Arabic {
                 break
             }
         }
-        working = working.replace(Regex("\\s+"), " ").trim()
+        working = working.replace(Regex("\\s+"), " ")
+        working = working.replace(Regex("\\s+([,.;:!?])"), "$1")
+        working = working.replace(Regex("([,.;:!?])\\1+"), "$1")
+        working = working.trim().trimStart(',', ':', ';', '-', ' ')
+        // "A a scene" from stripping an opener inside another opener.
+        working = working.replace(Regex("^(A|An|The)\\s+(a|an|the)\\s+", RegexOption.IGNORE_CASE), "$1 ")
+        working = working.replace(Regex("^[,;:\\-\\s]+"), "")
+        // Leftovers that survive a stripped opener.
+        working = working.replace(Regex("^(a |the )?(scene|image|picture|photo)[:]\\s*", RegexOption.IGNORE_CASE), "")
+        working = working.replace(Regex("^(there is|there are)\\s+", RegexOption.IGNORE_CASE), "")
         working = working.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return working.trim()
     }
@@ -157,6 +179,37 @@ object Arabic {
      * The model's own output, before translation: is it a description at all, or the kind of
      * invention we must never speak (a web page, a url, a stutter, a note about the camera)?
      */
+    /** Markdown, code fences, html and urls, cut out before anything else is judged. */
+    fun stripNoise(text: String): String {
+        var working = text
+        working = working.replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), " ")   // ![alt](url)
+        working = working.replace(Regex("```[\\s\\S]*?```"), " ")                     // code fences
+        working = working.replace(Regex("<[^>]{1,200}>"), " ")                          // html tags
+        working = working.replace(Regex("(?i)<!doctype[^>]*>"), " ")
+        working = working.replace(Regex("(?i)\\bhttps?://\\S+"), " ")                  // urls
+        working = working.replace(Regex("(?i)\\bwww\\.\\S+"), " ")
+        working = working.replace(Regex("(?i)\\bscreen capture of\\b"), " ")
+        working = working.replace(Regex("\\s+"), " ")
+        return working.trim()
+    }
+
+    /** True when what is left is a description worth translating. */
+    fun usable(english: String): Boolean {
+        val words = english.split(Regex("[^\\p{L}]+")).filter { it.length > 1 }
+        if (words.size < 3) return false
+        if (Regex("(.)\\1{3,}").containsMatchIn(english)) return false
+        if (latinShare(english) < 0.5) return false
+        var run = 1
+        val lower = words.map { it.lowercase() }
+        for (index in 1 until lower.size) {
+            if (lower[index] == lower[index - 1]) {
+                run++
+                if (run >= 3) return false
+            } else run = 1
+        }
+        return true
+    }
+
     fun garbage(english: String): String {
         val text = english.trim()
         if (text.isEmpty()) return "empty"
