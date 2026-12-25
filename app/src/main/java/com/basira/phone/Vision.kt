@@ -35,15 +35,16 @@ import kotlin.math.sqrt
  *    need MediaPipe's native library at all. Its output is checked by unit tests.
  */
 object Vision {
-    const val DETECTOR_ASSET = "vision/blaze_face_short_range.tflite"
+    const val DETECTOR_ASSET = "vision/blaze_face_full_range.tflite"
     const val EMBEDDER_ASSET = "vision/mobilefacenet_112_192.tflite"
 
     const val FACE = 112
     const val MAX_EDGE = 640
-    const val INPUT = 128
-    const val ANCHORS = 896
+    const val INPUT = 192
+    const val ANCHORS = 2304
     const val VALUES_PER_ANCHOR = 16
     const val DETECT_SCORE = 0.5f
+    const val ANCHOR_STRIDE = 4
     const val NMS_IOU = 0.3f
     const val DIMENSIONS = 192
 
@@ -316,25 +317,13 @@ object Vision {
      * square and fixed in size, which is what the model was trained with.
      */
     fun anchors(input: Int = INPUT): Array<FloatArray> {
-        val strides = intArrayOf(8, 16, 16, 16)
-        val minScale = 0.1484375f
-        val maxScale = 0.75f
-        val layers = strides.size
+        // MediaPipe's own configuration for the full-range model, read from its graph:
+        // num_layers 1, stride 4, one anchor per cell, so 48x48 = 2304 anchors over a 192 image.
+        val cells = (input + ANCHOR_STRIDE - 1) / ANCHOR_STRIDE
         val list = ArrayList<FloatArray>(ANCHORS)
-        for (layer in 0 until layers) {
-            val stride = strides[layer]
-            val cells = (input + stride - 1) / stride
-            for (y in 0 until cells) {
-                for (x in 0 until cells) {
-                    for (anchor in 0 until 2) {
-                        list.add(
-                            floatArrayOf(
-                                (x + 0.5f) / cells,
-                                (y + 0.5f) / cells,
-                            ),
-                        )
-                    }
-                }
+        for (y in 0 until cells) {
+            for (x in 0 until cells) {
+                list.add(floatArrayOf((x + 0.5f) / cells, (y + 0.5f) / cells))
             }
         }
         return list.toTypedArray()

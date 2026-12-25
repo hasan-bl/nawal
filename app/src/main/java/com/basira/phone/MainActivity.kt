@@ -1570,6 +1570,13 @@ class MainActivity : ComponentActivity() {
                     "enroll: picked=score=" + ordered[0].score + " area=" + Vision.area(ordered[0]) +
                         " faces=" + ordered.size,
                 )
+                // He cannot see that someone else is in the room. If the detector found more than
+                // one face, say which one was taken.
+                if (ordered.size >= 2) {
+                    val note = "سجّلت الوجه الأكبر"
+                    status = note
+                    Speak.sayNext(this, note)
+                }
                 vectors.add(ordered[0].embedding)
             }
             if (vectors.size >= 2) {

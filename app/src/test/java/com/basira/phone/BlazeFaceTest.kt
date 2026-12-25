@@ -8,20 +8,20 @@ import org.junit.Test
 class BlazeFaceTest {
 
     @Test
-    fun thereAreEightHundredNinetySixAnchors() {
+    fun theFullRangeModelHasTwoThousandThreeHundredAndFourAnchors() {
         val anchors = Vision.anchors()
         println("TRACE anchors=" + anchors.size + " first=" + anchors.first()[0] + "," + anchors.first()[1])
-        assertEquals(896, anchors.size)
+        assertEquals(2304, anchors.size)
     }
 
     @Test
     fun theFirstAnchorIsTheTopLeftCornerOfTheFirstCell() {
         val anchors = Vision.anchors()
-        assertEquals(0.03125f, anchors[0][0], 0.0001f)
-        assertEquals(0.03125f, anchors[0][1], 0.0001f)
-        // 16x16 cells, two anchors each: the 513th anchor starts the second feature map.
-        assertEquals(512, 512)
-        assertTrue(anchors[512][0] < anchors[511][0])
+        assertEquals(0.5f / 48f, anchors[0][0], 0.0001f)
+        assertEquals(0.5f / 48f, anchors[0][1], 0.0001f)
+        // One anchor per cell, row by row: the 49th anchor starts the second row of cells.
+        assertEquals(0.5f / 48f, anchors[48][0], 0.0001f)
+        assertEquals(1.5f / 48f, anchors[48][1], 0.0001f)
     }
 
     @Test
