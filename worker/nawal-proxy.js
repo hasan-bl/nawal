@@ -432,6 +432,10 @@ const CONFIG = {
   describeMaxBytes: 1_500_000,
   describeMs: 15_000,
   describeModelMs: 8_000,
+  // Reports: step traces and error/crash reports are counted apart, so a busy day of steps can
+  // never use up the budget that carries a crash. Trace keeps its 400; an error report gets 200.
+  tracePerDay: 400,
+  errorReportsPerDay: 200,
 };
 
 function cfg(env, key) {
@@ -617,16 +621,33 @@ async function serveReport(request, env) {
   const path = clip(body.path, 16);
   const kind = clip(body.kind, 32);
   // The app posts a trace row per step as path "trace" with kind "step"; older builds used
-  // kind "trace". Any trace-shaped row gets the generous counter, judged on either field, so
-  // the 20-a-day error budget can never swallow trace traffic.
+  // kind "trace". Trace rows and error reports are counted on separate keys with separate limits,
+  // so a burst of steps can never swallow the budget that carries a crash. A dropped report now
+  // says so in the response and in a header instead of looking like a success.
   const isTrace = path === "trace" || kind === "trace" || kind === "step";
-  const allowed = await bumpCounter(
-    env,
-    day,
-    (isTrace ? "trace:" : "report:") + device.deviceId,
-    isTrace ? 400 : 20,
-  );
-  if (!allowed) return json({ ok: true, throttled: true }, 200);
+  const limit = isTrace ? cfg(env, "tracePerDay") : cfg(env, "errorReportsPerDay");
+  const counterKey = (isTrace ? "trace:" : "error:") + device.deviceId;
+  const allowed = await bumpCounter(env, day, counterKey, limit);
+  const used = await counterValue(env, day, counterKey);
+  const remaining = Math.max(0, allowed ? limit - used : 0);
+  if (!allowed) {
+    return json(
+      {
+        ok: false,
+        dropped: "quota",
+        text: isTrace ? "توقف إرسال الخطوات لهذا اليوم." : "توقف إرسال تقارير الخطأ لهذا اليوم.",
+        remaining: 0,
+        limit,
+      },
+      200,
+      {
+        "x-report-dropped": "quota",
+        "x-report-kind": isTrace ? "trace" : "error",
+        "x-report-remaining": "0",
+        "x-report-limit": String(limit),
+      },
+    );
+  }
   await env.DB.prepare(
     "INSERT INTO reports (day, device_id, app_version, model, path, kind, message, raw_excerpt, created_at) " +
       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -641,7 +662,15 @@ async function serveReport(request, env) {
     clip(body.rawExcerpt, 160),
     new Date().toISOString(),
   ).run();
-  return json({ ok: true }, 200);
+  return json(
+    { ok: true, remaining },
+    200,
+    {
+      "x-report-kind": isTrace ? "trace" : "error",
+      "x-report-remaining": String(remaining),
+      "x-report-limit": String(limit),
+    },
+  );
 }
 
 /** Newest reports, for the developer only: authenticated with APP_KEY, never with a device token. */

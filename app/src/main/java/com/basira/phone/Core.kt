@@ -90,6 +90,8 @@ object Trace {
     }
 
     private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    @Volatile private var reportsLeft = -1
+    @Volatile private var warnedReports = false
     @Volatile private var lastPostAt = 0L
     private val timer = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var timerStarted = false
@@ -176,7 +178,19 @@ object Trace {
                 .header("x-device-id", deviceId(context))
                 .post(body)
                 .build()
-            client.newCall(request).execute().use { }
+            client.newCall(request).execute().use { response ->
+                // The worker tells us how much of the daily report budget is left. When it gets
+                // thin, one line goes into the next report so the cap is never a silent surprise.
+                val remaining = response.header("x-report-remaining")?.toIntOrNull()
+                val kind = response.header("x-report-kind")
+                if (remaining != null && remaining != reportsLeft) {
+                    reportsLeft = remaining
+                    if (remaining <= 20 && !warnedReports) {
+                        warnedReports = true
+                        pending.add("reports: kind=" + (kind ?: "?") + " remaining=" + remaining + " close to the daily cap")
+                    }
+                }
+            }
         }
     }
 }

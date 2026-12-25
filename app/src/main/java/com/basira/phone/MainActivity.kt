@@ -208,6 +208,25 @@ class MainActivity : ComponentActivity() {
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             localOn = Local.enabled(context)
             recognitionOn = Recognition.enabled(context)
+            // An engine he uninstalled leaves its package name behind, and the app is then silent.
+            // Check once at startup and fix it instead of waiting for him to notice.
+            lifecycleScope.launch {
+                val chosen = Speak.engine(context)
+                val found = withContext(Dispatchers.IO) { Speak.voices(context, chosen) }
+                if (found.isNotEmpty()) return@launch
+                Trace.event(context, "voice: engine " + (chosen ?: "default") + " returned no voices at startup")
+                val line = if (chosen != null) {
+                    Speak.setEngine(context, null)
+                    Speak.setVoice(context, null)
+                    "محرك الصوت المختار لم يعد موجوداً، فرجعت إلى محرك الهاتف الافتراضي. إن لم تسمع صوتاً فافتح إعدادات الهاتف، ثم إعدادات تحويل النص إلى كلام، واختر محركاً آخر."
+                } else {
+                    "لا أجد محرك نطق على الهاتف. افتح إعدادات الهاتف، ثم إعدادات تحويل النص إلى كلام، ونزّل محركاً عربياً."
+                }
+                status = line
+                spoken = line
+                Trace.event(context, "voice: " + (if (chosen != null) "fell back to the default engine" else "no engine at all"))
+                Speak.sayTimed(context, line) { }
+            }
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getInt("interval", 6)
                 .coerceIn(4, 60)
