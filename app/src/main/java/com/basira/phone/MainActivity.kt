@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
     private var frameRaw = ""
     private var frameEnglish = ""
     private var frameArabic = ""
+    private var ttsUsed = ""
     private var spoken by mutableStateOf("")
     private var rateWarned = false
     private var loop: Job? = null
@@ -552,6 +553,45 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Text(
+                text = NeuralTts.state(context),
+                color = Color.White,
+                fontSize = 18.sp,
+            )
+            Button(
+                onClick = {
+                    if (busy.isNotEmpty()) {
+                        status = "هناك تنزيل جارٍ الآن"
+                    } else {
+                        busy = "tts"
+                        downloadLabel = "الصوت العصبي"
+                        downloadProgress = 0f
+                        status = "أنزّل الصوت العصبي، أربعة وستون ميغا"
+                        lifecycleScope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                NeuralTts.ensure(context) { written, total ->
+                                    downloadProgress = if (total > 0) written.toFloat() / total else 0f
+                                }
+                            }
+                            busy = ""
+                            downloadProgress = -1f
+                            Trace.event(context, "tts: download ok=" + ok)
+                            status = if (ok) "الصوت العصبي جاهز" else "تعذّر تنزيل الصوت العصبي. أعد المحاولة، وسيكمل من حيث توقف."
+                            refresh++
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text(if (NeuralTts.ready(context)) "الصوت العصبي جاهز" else "نزّل الصوت العصبي، 64 ميغا", fontSize = 18.sp) }
+            if (busy == "tts") {
+                Button(
+                    onClick = {
+                        NeuralTts.cancelDownload()
+                        status = "أوقفت تنزيل الصوت"
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) { Text("أوقف التنزيل", fontSize = 18.sp) }
+            }
+            Text(
                 text = Translation.state(context),
                 color = Color.White,
                 fontSize = 20.sp,
@@ -578,6 +618,67 @@ class MainActivity : ComponentActivity() {
         val voices = remember(refresh, current) { current?.let { Speak.voices(context, it) } ?: emptyList() }
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("الصوت", color = Color.White, fontSize = 26.sp)
+            Text(
+                text = "الصوت الحالي: " + if (NeuralTts.choice(context) == "neural") "عصبي عربي" else "صوت الجهاز",
+                color = Color.White,
+                fontSize = 18.sp,
+            )
+            Button(
+                onClick = {
+                    Trace.event(context, "press: tts neural")
+                    NeuralTts.setChoice(context, "neural")
+                    refresh++
+                    status = if (NeuralTts.ready(context)) "الصوت العصبي العربي، بلا إنترنت."
+                    else "الصوت العصبي يحتاج تنزيلاً، أربعة وستون ميغا. افتح التنزيلات."
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("صوت عصبي عربي" + if (NeuralTts.choice(context) == "neural") " — مختار" else "", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: tts android")
+                    NeuralTts.setChoice(context, "android")
+                    refresh++
+                    status = "صوت الجهاز."
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("صوت الجهاز" + if (NeuralTts.choice(context) == "android") " — مختار" else "", fontSize = 18.sp) }
+            Text(
+                text = "السرعة: " + NeuralTts.speed(context),
+                color = Color.White,
+                fontSize = 18.sp,
+            )
+            Button(
+                onClick = {
+                    val next = (NeuralTts.speed(context) - NeuralTts.STEP).coerceAtLeast(NeuralTts.MIN_SPEED)
+                    NeuralTts.setSpeed(context, next)
+                    refresh++
+                    status = "السرعة الآن " + next
+                    lifecycleScope.launch {
+                        if (NeuralTts.ready(context) && NeuralTts.choice(context) == "neural") {
+                            NeuralTts.speak(context, "هذه سرعة النطق الجديدة.")
+                        } else {
+                            Speak.say(context, "هذه سرعة النطق الجديدة.")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("أبطأ", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val next = (NeuralTts.speed(context) + NeuralTts.STEP).coerceAtMost(NeuralTts.MAX_SPEED)
+                    NeuralTts.setSpeed(context, next)
+                    refresh++
+                    status = "السرعة الآن " + next
+                    lifecycleScope.launch {
+                        if (NeuralTts.ready(context) && NeuralTts.choice(context) == "neural") {
+                            NeuralTts.speak(context, "هذه سرعة النطق الجديدة.")
+                        } else {
+                            Speak.say(context, "هذه سرعة النطق الجديدة.")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("أسرع", fontSize = 18.sp) }
             Text(
                 text = "المحرّك الحالي: " + (engines.firstOrNull { it.first == current }?.second ?: "الافتراضي"),
                 color = Color.White,
@@ -860,6 +961,7 @@ class MainActivity : ComponentActivity() {
         frameTranslateMs = 0L
         frameChars = 0
         frameRaw = ""
+        ttsUsed = ""
         frameEnglish = ""
         frameArabic = ""
         frameStage = "ok"
@@ -928,7 +1030,7 @@ class MainActivity : ComponentActivity() {
         status = answer
         spoken = answer
         // The one thing the app speaks: the description itself.
-        Speak.sayTimed(this, answer) { ms -> Trace.mark(this, "speak: ms=" + ms + " chars=" + answer.length) }
+        sayDescription(this, answer)
         return answer
     }
 
@@ -1055,6 +1157,23 @@ class MainActivity : ComponentActivity() {
         return finalText
     }
 
+    /** Speaks the description with the neural voice when it is ready, and never with silence. */
+    private suspend fun sayDescription(context: android.content.Context, text: String) {
+        val wanted = NeuralTts.choice(context) == "neural"
+        if (wanted && NeuralTts.ready(context)) {
+            val generated = NeuralTts.speak(context, text)
+            if (generated >= 0) {
+                ttsUsed = "neural"
+                return
+            }
+            Trace.event(context, "tts: neural failed, android voice instead")
+        } else if (wanted) {
+            Trace.event(context, "tts: neural not downloaded, android voice")
+        }
+        ttsUsed = "android"
+        Speak.sayTimed(context, text) { ms -> Trace.mark(context, "speak: ms=" + ms + " chars=" + text.length) }
+    }
+
     /** One trace field, flat and short: the raw sentence and the final one, 120 chars each. */
     private fun clip(text: String): String =
         text.replace(Regex("[\\r\\n\\t]+"), " ").replace("\"", "'").trim().take(600)
@@ -1067,6 +1186,7 @@ class MainActivity : ComponentActivity() {
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge +
                 " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
+                " tts=" + ttsUsed + " speed=" + NeuralTts.speed(this) +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
                 "\" arabic=\"" + clip(frameArabic) + "\"",
@@ -1100,9 +1220,7 @@ class MainActivity : ComponentActivity() {
                 val text = describeOnce()
                 if (text.isNotBlank() && !same(text, lastSpoken)) {
                     lastSpoken = text
-                    Speak.sayTimed(this@MainActivity, text) { ms ->
-                        Trace.mark(this@MainActivity, "speak: ms=" + ms + " chars=" + text.length)
-                    }
+                    sayDescription(this@MainActivity, text)
                 }
                 val spent = System.currentTimeMillis() - startedAt
                 val budget = intervalSec * 1000L

@@ -45,6 +45,7 @@ object Downloader {
         sha: String,
         attempts: Int = 3,
         progress: (Long, Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
     ): Boolean {
         if (target.isFile && target.length() == size && sha256(target) == sha) {
             log("download: " + name + " already whole")
@@ -84,6 +85,11 @@ object Downloader {
                                 var lastPercent = -1
                                 progress(written, size)
                                 while (true) {
+                                    if (cancelled()) {
+                                        lastReason = "cancelled"
+                                        log("download: " + name + " cancelled at " + written)
+                                        return@use false
+                                    }
                                     val read = input.read(buffer)
                                     if (read <= 0) break
                                     out.write(buffer, 0, read)
