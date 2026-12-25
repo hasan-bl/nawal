@@ -1,7 +1,8 @@
 {
-  "versionCode": 140,
-  "versionName": "2.5.0",
-  "url": "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/Nawal-2.5.0.apk",
-  "size": 60596458,
-  "sha256": "f1d243158abd4bdf13df795f3aa52aee82315f27a6e365ef11aea851d3a57a6c"
+  "versionCode": 141,
+  "versionName": "2.5.1",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.5.1/Nawal-2.5.1.apk",
+  "size": 60596562,
+  "sha256": "b5399b2b15a0e70982c7544552a1fcb8bbd92f72b119066c7dea0c8cf51e2fb1",
+  "notes": "تحسين الوصف: يُزال التمهيد الإنجليزي بدل رفض الجملة، الصورة 384 افتراضياً، عدّادات الترجمة في السجل."
 }
