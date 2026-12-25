@@ -34,13 +34,13 @@ object Local {
     // description is and, just as important, what it is not: no preamble, nothing about the
     // photograph, the camera or the image itself.
     private const val SYSTEM_AR =
-        "You describe a scene for a blind person in one short sentence: what it is and where it is. " +
-            "No preamble, no mention of the photo."
+        "You describe what is in front of a blind person in one short sentence: what it is and where " +
+            "it is. Plain everyday words."
     const val PROMPT_SHORT = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
     private const val PROMPT_RETRY = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f"
     private const val SYSTEM_AR_DETAILED =
-        "You describe a scene for a blind person in two or three short sentences: what it is, where " +
-            "it is, and the details worth hearing. No preamble, no mention of the photo."
+        "You describe what is in front of a blind person in two or three short sentences: what it " +
+            "is, where it is, how far, and the details worth hearing. Plain everyday words."
     const val PROMPT_DETAILED = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649 \u0641\u064a \u062c\u0645\u0644\u062a\u064a\u0646\u060c \u0648\u0627\u0630\u0643\u0631 \u0627\u0644\u062c\u0647\u0629."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
@@ -76,7 +76,11 @@ object Local {
     }
 
     /** Downloads the model if it is missing, through the shared downloader. */
-    fun ensure(context: Context, onProgress: (String) -> Unit = {}): Boolean {
+    fun ensure(
+        context: Context,
+        onProgress: (String) -> Unit = {},
+        progress: (Long, Long) -> Unit = { _, _ -> },
+    ): Boolean {
         if (ready(context)) return true
         val target = file(context)
         val free = runCatching { context.filesDir.usableSpace }.getOrDefault(0L)
@@ -95,6 +99,7 @@ object Local {
             target = target,
             size = SIZE,
             sha = SHA256,
+            progress = progress,
         )
     }
 
@@ -158,7 +163,7 @@ object Local {
         runCatching {
             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
-            Trace.mark(context, "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size)
+            Trace.event(context, "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size)
         }
         Trace.mark(
             context,
@@ -182,7 +187,7 @@ object Local {
             val text = builder.toString().trim()
             val total = System.currentTimeMillis() - startedAt
             val perChunk = if (chunks > 0) total / chunks else 0L
-            Trace.mark(
+            Trace.event(
                 context,
                 "model: answered chars=" + text.length + " first=" + firstMs + "ms chunks=" + chunks +
                     " total=" + total + "ms ms/chunk=" + perChunk,

@@ -2,6 +2,8 @@ package com.basira.phone
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,12 +32,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +83,9 @@ class MainActivity : ComponentActivity() {
     private var frameError = ""
     private var frameLength = "short"
     private var frameEdge = 0
+    private var updateInfo by mutableStateOf<UpdateInfo?>(null)
+    private var downloadProgress by mutableStateOf(-1f)
+    private var downloadLabel by mutableStateOf("")
     private var frameRaw = ""
     private var frameEnglish = ""
     private var frameArabic = ""
@@ -130,6 +140,7 @@ class MainActivity : ComponentActivity() {
         when (screen) {
             "downloads" -> DownloadsScreen(context)
             "voice" -> VoiceScreen(context)
+            "update" -> UpdateScreen(context)
             "log" -> LogScreen(context)
             else -> MainScreen(context)
         }
@@ -168,11 +179,11 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: local-toggle " + on)
                     Local.setEnabled(context, on)
                     if (on) {
-                        val ready = Local.ready(context) && Translator.isReady(context)
+                        val ready = Local.ready(context) && Translation.isReady(context)
                         if (ready) {
                             status = "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية."
                         } else {
-                            status = "الوصف على الجهاز يحتاج تنزيل ملفات. افتح شاشة التنزيلات."
+                            status = Translation.NEEDS_DOWNLOAD
                             screen = "downloads"
                         }
                     } else {
@@ -268,6 +279,14 @@ class MainActivity : ComponentActivity() {
             ) { Text("التنزيلات", fontSize = 20.sp) }
             Button(
                 onClick = {
+                    Trace.event(context, "press: update")
+                    screen = "update"
+                    checkUpdate(context)
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("التحديث", fontSize = 20.sp) }
+            Button(
+                onClick = {
                     Trace.event(context, "press: log")
                     screen = "log"
                     status = "السجل"
@@ -277,16 +296,142 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** A bar that fills, with the percentage under it and a value a screen reader can read. */
+    @Composable
+    private fun DownloadProgress(label: String, progress: Float) {
+        val percent = (progress * 100).toInt().coerceIn(0, 100)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .semantics {
+                        contentDescription = label + "، " + percent + " بالمئة"
+                        stateDescription = percent.toString() + " بالمئة"
+                    },
+            )
+            Text(text = percent.toString() + "%", color = Color.White, fontSize = 18.sp)
+        }
+    }
+
+    /** The installed versionCode, read from the package itself. */
+    private fun installedVersionCode(context: android.content.Context): Int = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt() else @Suppress("DEPRECATION") info.versionCode
+    }.getOrDefault(0)
+
+    /** Asks the update route what the newest build is. Only ever called when he presses. */
+    private fun checkUpdate(context: android.content.Context) {
+        status = "أتحقق من التحديث"
+        lifecycleScope.launch {
+            val info = withContext(Dispatchers.IO) { Net.version(context) }
+            Trace.event(context, "update: check " + (info?.versionName ?: "no answer"))
+            if (info == null || info.versionCode <= 0) {
+                status = "لا يوجد اتصال الآن. تحقّق من الشبكة ثم أعد المحاولة."
+                return@launch
+            }
+            updateInfo = info
+            val current = installedVersionCode(context)
+            status = if (info.versionCode <= current) {
+                "أنت على أحدث نسخة."
+            } else {
+                "توجد نسخة جديدة: " + info.versionName + "، حجمها " + (info.size / (1024 * 1024)) +
+                    " ميغا. اضغط نزّل التحديث."
+            }
+        }
+    }
+
+    /** Downloads the new build with the same resumable, hash-checked downloader, then hands it over. */
+    private fun startUpdateDownload(context: android.content.Context) {
+        val info = updateInfo ?: return
+        if (busy.isNotEmpty()) {
+            status = "هناك تنزيل جارٍ الآن"
+            return
+        }
+        busy = "update"
+        downloadLabel = "التحديث " + info.versionName
+        downloadProgress = 0f
+        status = "أنزّل التحديث"
+        lifecycleScope.launch {
+            val target = File(context.cacheDir, "Nawal-" + info.versionName + ".apk")
+            val ok = withContext(Dispatchers.IO) {
+                Downloader.fetch(
+                    log = { line -> Trace.mark(context, line) },
+                    name = "update",
+                    urls = listOf(info.url, "https://github.com/hasan-bl/nawal/releases/download/v" + info.versionName + "/Nawal-" + info.versionName + ".apk"),
+                    target = target,
+                    size = info.size,
+                    sha = info.sha256,
+                    progress = { written, total ->
+                        downloadProgress = if (total > 0) written.toFloat() / total else 0f
+                    },
+                )
+            }
+            busy = ""
+            downloadProgress = -1f
+            Trace.event(context, "update: download ok=" + ok)
+            if (!ok) {
+                status = "تعذّر تنزيل التحديث. أعد المحاولة، وسيكمل من حيث توقف."
+                return@launch
+            }
+            status = "التحديث جاهز. أكمل التركيب من النافذة التي ستظهر."
+            installApk(context, target)
+        }
+    }
+
+    /** Hands the APK to the system installer. The system asks him to confirm; the app never installs by itself. */
+    private fun installApk(context: android.content.Context, file: File) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure { failure ->
+            Trace.event(context, "update: install failed " + failure.javaClass.simpleName)
+            status = "نزّل التحديث، لكن تعذّر فتح المثبّت. افتحه من مدير الملفات."
+        }
+    }
+
+    @Composable
+    private fun UpdateScreen(context: android.content.Context) {
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("التحديث", color = Color.White, fontSize = 26.sp)
+            Text(text = status, color = Color.White, fontSize = 18.sp)
+            if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
+            val info = updateInfo
+            if (info != null && info.versionCode > installedVersionCode(context)) {
+                Button(
+                    onClick = { startUpdateDownload(context) },
+                    modifier = Modifier.fillMaxWidth().height(64.dp),
+                ) { Text("نزّل التحديث", fontSize = 20.sp) }
+            }
+            Button(
+                onClick = { checkUpdate(context) },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("تحقّق مرة أخرى", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: back")
+                    screen = "main"
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
     /** The one place that says what is on the phone and what is missing, and offers the action. */
     @Composable
     private fun DownloadsScreen(context: android.content.Context) {
         var refresh by remember { mutableStateOf(0) }
         val modelReady = Local.ready(context)
-        val translatorReady = Translator.isReady(context)
+        val translatorReady = Translation.isReady(context)
         val modelPart = Local.partialBytes(context)
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("التنزيلات", color = Color.White, fontSize = 26.sp)
             Text(text = status, color = Color.White, fontSize = 18.sp)
+            if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
             Text(
                 text = when {
                     modelReady -> "نموذج الوصف: موجود"
@@ -302,20 +447,14 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text(if (modelReady) "النموذج جاهز" else if (modelPart > 0) "أكمل تنزيل النموذج" else "نزّل النموذج", fontSize = 20.sp) }
             Text(
-                text = when {
-                    translatorReady -> "المترجم: موجود"
-                    Translator.presentBytes(context) > 0 -> "المترجم: ناقص، " + Translator.presentBytes(context) / (1024 * 1024) + " من 112 ميغا، " +
-                        (Translator.presentBytes(context) * 100 /
-                            (Translator.ENCODER_SIZE + Translator.DECODER_SIZE + Translator.TOKENIZER_SIZE)) + " بالمئة"
-                    else -> "المترجم: غير موجود، 112 ميغا"
-                },
+                text = Translation.state(context),
                 color = Color.White,
                 fontSize = 20.sp,
             )
             Button(
                 onClick = { startTranslatorDownload(context) { refresh++ } },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
-            ) { Text(if (translatorReady) "المترجم جاهز" else if (Translator.presentBytes(context) > 0) "أكمل تنزيل المترجم" else "نزّل المترجم", fontSize = 20.sp) }
+            ) { Text(if (translatorReady) "المترجم جاهز" else "نزّل المترجم مرة واحدة", fontSize = 20.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -427,7 +566,7 @@ class MainActivity : ComponentActivity() {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("السجل", color = Color.White, fontSize = 26.sp)
             Text(text = status, color = Color.White, fontSize = 16.sp)
-            Text(text = Translator.state(context), color = Color.White, fontSize = 16.sp)
+            Text(text = Translation.state(context), color = Color.White, fontSize = 16.sp)
             Button(
                 onClick = {
                     Trace.event(context, "press: log-refresh")
@@ -471,12 +610,21 @@ class MainActivity : ComponentActivity() {
             return
         }
         busy = "model"
+        downloadLabel = "نموذج الوصف"
+        downloadProgress = 0f
         status = "أبدأ تنزيل نموذج الوصف، ثلاث مئة وستة وأربعون ميغا"
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                Local.ensure(context) { line -> speakProgress(context, "النموذج", line) }
+                Local.ensure(
+                    context,
+                    onProgress = { line -> speakProgress(context, "النموذج", line) },
+                    progress = { written, total ->
+                        downloadProgress = if (total > 0) written.toFloat() / total else 0f
+                    },
+                )
             }
             busy = ""
+            downloadProgress = -1f
             Trace.event(context, "model download finished ok=" + ok)
             status = if (ok) "نموذج الوصف جاهز" else "تعذّر تنزيل النموذج. أعد المحاولة، وسيكمل من حيث توقف."
             status = if (ok) "نموذج الوصف جاهز" else "تعذّر تنزيل النموذج. أعد المحاولة وسيكمل من حيث توقف"
@@ -490,14 +638,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         busy = "translator"
-        status = "أبدأ تنزيل المترجم، مئة واثنا عشر ميغا"
+        status = "أبدأ تنزيل مترجم جوجل، ثلاثون ميغا تقريباً"
         lifecycleScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                Translator.ensure(context, force = false) { line -> speakProgress(context, "المترجم", line) }
-            }
+            val ok = Translation.prepare(context)
             busy = ""
             Trace.event(context, "translator download finished ok=" + ok)
-            status = if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم. أعد المحاولة، وسيكمل من حيث توقف."
+            status = if (ok) "المترجم جاهز" else Translation.NEEDS_DOWNLOAD
             status = if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم. أعد المحاولة وسيكمل من حيث توقف"
             done()
         }
@@ -582,11 +728,10 @@ class MainActivity : ComponentActivity() {
                     Trace.mark(this, "open-camera: bound")
                     // Warm what the first description will need, so the wait happens here and not
                     // in front of him with the camera pointed at something.
-                    if (Local.enabled(this) && Local.ready(this) && Translator.isReady(this)) {
+                    if (Local.enabled(this) && Local.ready(this) && Translation.isReady(this)) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val started = System.currentTimeMillis()
                             runCatching { Local.load(this@MainActivity) }
-                            runCatching { Translator.warm(this@MainActivity) }
                             runCatching { Translation.prepare(this@MainActivity) }
                             Trace.mark(this@MainActivity, "warm: done ms=" + (System.currentTimeMillis() - started))
                         }
@@ -727,12 +872,12 @@ class MainActivity : ComponentActivity() {
                     )
                     if (arabic.isNullOrBlank()) {
                         frameStage = "translate"
-                        frameError = (Translator.lastError ?: "null").take(80)
+                        frameError = (Translation.lastError ?: "null").take(80)
                         // Never speak the English: one honest Arabic sentence instead.
-                        val why = Translator.lastError ?: ""
+                        val why = Translation.lastError ?: ""
                         Trace.mark(this@MainActivity, "translate: failed " + why.take(80))
-                        status = "لم أستطع ترجمة الوصف"
-                        status = "عذراً، لم أستطع ترجمة الوصف إلى العربية. المترجم غير جاهز الآن."
+                        status = Translation.UNAVAILABLE
+                        status = if (Translation.announceOnce()) Translation.NEEDS_DOWNLOAD else Translation.UNAVAILABLE
                         return ""
                     }
                     // Nothing English reaches his ear: known words are replaced, the rest is spelled
@@ -783,7 +928,7 @@ class MainActivity : ComponentActivity() {
 
     /** One trace field, flat and short: the raw sentence and the final one, 120 chars each. */
     private fun clip(text: String): String =
-        text.replace(Regex("[\\r\\n\\t]+"), " ").replace("\"", "'").trim().take(120)
+        text.replace(Regex("[\\r\\n\\t]+"), " ").replace("\"", "'").trim().take(600)
 
     /** One line per frame, posted: the split that tells us what to optimise. */
     private fun reportFrame() {
@@ -791,10 +936,10 @@ class MainActivity : ComponentActivity() {
             this,
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
-                " edge=" + frameEdge + " cache=" + Translator.cacheHits + "/" + (Translator.cacheHits + Translator.cacheMisses) +
+                " edge=" + frameEdge +
+                " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
-                "\" arabic=\"" + clip(frameArabic) + "\"" +
-                " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError),
+                "\" arabic=\"" + clip(frameArabic) + "\"",
         )
     }
 

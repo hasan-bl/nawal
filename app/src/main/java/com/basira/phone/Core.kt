@@ -416,10 +416,39 @@ object Speak {
 }
 
 /** The proxy: register once, then one description per call. */
+/** What the update route says is the newest build. */
+data class UpdateInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val size: Long,
+    val sha256: String,
+    val url: String,
+)
+
 object Net {
     private const val BASE = "https://nawal-proxy.hasanbelal2000.workers.dev"
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder().build()
+
+    /** The newest published build, or null when the check cannot be made. */
+    fun version(context: Context): UpdateInfo? = runCatching {
+        val request = Request.Builder()
+            .url(BASE + "/nawal/version.json")
+            .header("x-device-id", deviceId(context))
+            .get()
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (response.code !in 200..299) return null
+            val json = JSONObject(response.body?.string().orEmpty())
+            UpdateInfo(
+                versionCode = json.optInt("versionCode"),
+                versionName = json.optString("versionName"),
+                size = json.optLong("size"),
+                sha256 = json.optString("sha256"),
+                url = json.optString("url"),
+            )
+        }
+    }.getOrNull()
 
     /** What the server says is left today, in its own numbers. Null when it cannot be read. */
     fun quota(context: Context): Triple<Int, Int, Int>? {

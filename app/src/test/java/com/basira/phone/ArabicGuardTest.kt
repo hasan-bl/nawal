@@ -175,4 +175,22 @@ class ArabicGuardTest {
             assertFalse("not an echo: " + sample, Arabic.echoesInstruction(sample))
         }
     }
+
+    @Test
+    fun theStackedOpenersFromHisLastTraceAreStripped() {
+        val cases = listOf(
+            "Here is a text model response to the image: 'The image shows a wooden chair in front of you.'",
+            "Here is a text model response to the image description: The image shows a black cloth on a table.",
+            "Here is a full sentence describing a scene: The scene is a kitchen with a wooden table.",
+            "Here are the words of the image:",
+        )
+        cases.forEach { sample ->
+            val english = Arabic.trimIncomplete(Arabic.cleanEnglish(Arabic.stripNoise(sample)))
+            println("TRACE STACK '" + sample + "' -> '" + english + "' usable=" + Arabic.usable(english))
+            assertFalse("opener left: " + english, english.lowercase().contains("here is"))
+            assertFalse("response left: " + english, english.lowercase().contains("response to"))
+            assertFalse("quote left: " + english, english.startsWith("'") || english.startsWith("\""))
+        }
+        assertTrue("the description survives", Arabic.usable(Arabic.cleanEnglish("Here is a text model response to the image: 'The image shows a wooden chair in front of you.'")))
+    }
 }

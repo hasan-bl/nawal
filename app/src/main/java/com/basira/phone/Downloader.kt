@@ -44,6 +44,7 @@ object Downloader {
         size: Long,
         sha: String,
         attempts: Int = 3,
+        progress: (Long, Long) -> Unit = { _, _ -> },
     ): Boolean {
         if (target.isFile && target.length() == size && sha256(target) == sha) {
             log("download: " + name + " already whole")
@@ -80,12 +81,19 @@ object Downloader {
                             body.byteStream().use { input ->
                                 val buffer = ByteArray(CHUNK)
                                 var sinceMark = 0L
+                                var lastPercent = -1
+                                progress(written, size)
                                 while (true) {
                                     val read = input.read(buffer)
                                     if (read <= 0) break
                                     out.write(buffer, 0, read)
                                     written += read
                                     sinceMark += read
+                                    val percent = if (size > 0) (written * 100 / size).toInt() else 0
+                                    if (percent != lastPercent) {
+                                        lastPercent = percent
+                                        progress(written, size)
+                                    }
                                     if (sinceMark >= size / 10) {
                                         sinceMark = 0
                                         log("download: " + name + " " + (written * 100 / size) + "%")

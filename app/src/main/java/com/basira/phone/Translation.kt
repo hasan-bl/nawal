@@ -12,19 +12,28 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
- * One door for translation.
+ * The translator: ML Kit en->ar on the phone, and nothing else.
  *
- * ML Kit en->ar on the phone is the primary path, as he asked: it is the fast one, and it needs no
- * model files of ours. Marian stays behind this same function as the fallback for a phone without
- * Google services, or when ML Kit cannot translate for any reason.
+ * It works without a connection once the ~30 MB model is on the phone, so the model is fetched the
+ * first time the camera opens. When ML Kit is missing or the model cannot be fetched, the app says
+ * so once, in one short Arabic sentence, and stops trying: there is no second engine behind it.
  */
 object Translation {
     private var ml: MlTranslator? = null
-    private var mlBroken = false
+    private var modelReady = false
+    private var broken = false
+    private var announced = false
 
-    private fun mlTranslator(context: Context): MlTranslator? {
+    /** What to tell him when the translator cannot work at all. Said once, never repeated. */
+    const val NEEDS_DOWNLOAD = "المترجم يحتاج تنزيلاً لمرة واحدة. اتصل بالإنترنت مرة ثم أعد المحاولة."
+    const val UNAVAILABLE = "المترجم غير متاح على هذا الهاتف."
+
+    var lastError: String? = null
+        private set
+
+    private fun client(context: Context): MlTranslator? {
         ml?.let { return it }
-        if (mlBroken) return null
+        if (broken) return null
         return runCatching {
             MlKit.getClient(
                 TranslatorOptions.Builder()
@@ -33,45 +42,72 @@ object Translation {
                     .build(),
             ).also { ml = it }
         }.getOrElse { failure ->
-            mlBroken = true
-            Trace.mark(context, "mlkit: unavailable " + failure.javaClass.simpleName)
+            broken = true
+            lastError = failure.javaClass.simpleName
+            Trace.event(context, "mlkit: unavailable " + failure.javaClass.simpleName)
             null
         }
     }
 
-    /** Fetches the en->ar model once, so the first description does not wait for it. */
+    /** Fetches the en->ar model once. True when it is on the phone and usable. */
     suspend fun prepare(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val client = mlTranslator(context) ?: return@withContext false
-        runCatching {
+        if (modelReady) return@withContext true
+        val client = client(context) ?: return@withContext false
+        val ok = runCatching {
             Tasks.await(
                 client.downloadModelIfNeeded(DownloadConditions.Builder().build()),
                 120,
                 TimeUnit.SECONDS,
             )
-            Trace.mark(context, "mlkit: model ready")
             true
         }.getOrElse { failure ->
-            Trace.mark(context, "mlkit: model download failed " + failure.javaClass.simpleName)
+            lastError = failure.javaClass.simpleName
+            Trace.event(context, "mlkit: model download failed " + failure.javaClass.simpleName)
             false
         }
+        modelReady = ok
+        if (ok) Trace.event(context, "mlkit: model ready")
+        ok
     }
+
+    fun isReady(context: Context): Boolean = modelReady || (client(context) != null && modelReady)
 
     suspend fun translate(context: Context, english: String): String? = withContext(Dispatchers.IO) {
-        val client = mlTranslator(context)
-        if (client != null) {
-            val startedAt = System.currentTimeMillis()
-            val text = runCatching { Tasks.await(client.translate(english), 20, TimeUnit.SECONDS) }.getOrNull()
-            if (!text.isNullOrBlank()) {
-                Trace.mark(
-                    context,
-                    "translate: mlkit ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + text.length,
-                )
-                return@withContext text
-            }
-            Trace.mark(context, "translate: mlkit missed, marian fallback")
+        val client = client(context)
+        if (client == null) {
+            lastError = "mlkit unavailable"
+            return@withContext null
         }
-        Translator.translate(context, english)
+        val startedAt = System.currentTimeMillis()
+        val text = runCatching { Tasks.await(client.translate(english), 20, TimeUnit.SECONDS) }.getOrElse { failure ->
+            lastError = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(60)
+            Trace.event(context, "mlkit: translate failed " + lastError)
+            null
+        }
+        if (text.isNullOrBlank()) {
+            if (lastError == null) lastError = "empty translation"
+            return@withContext null
+        }
+        modelReady = true
+        Trace.event(
+            context,
+            "translate: mlkit ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + text.length,
+        )
+        text
     }
 
-    fun isReady(context: Context): Boolean = mlTranslator(context) != null || Translator.isReady(context)
+    /** One line for the log screen: whether the translator is usable on this phone. */
+    fun state(context: Context): String = when {
+        modelReady -> "المترجم: جاهز، ويعمل بلا إنترنت"
+        broken -> "المترجم: غير متاح على هذا الهاتف"
+        client(context) == null -> "المترجم: غير متاح"
+        else -> "المترجم: يحتاج تنزيلاً لمرة واحدة"
+    }
+
+    /** True the first time it is asked, so the download sentence is said once and not repeated. */
+    fun announceOnce(): Boolean {
+        if (announced) return false
+        announced = true
+        return true
+    }
 }

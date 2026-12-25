@@ -64,6 +64,18 @@ object Arabic {
         "here you can see",
         "what you see is",
         "the following is a description of the image",
+        "here is a text model response to the image description",
+        "here is a text model response to the image question",
+        "here is a text model response to the image",
+        "here is a text model response",
+        "here is a full sentence describing a scene",
+        "here is a full sentence describing the scene",
+        "here are the words of the image",
+        "here are the words of the scene",
+        "here is the description of the image",
+        "here is the description",
+        "the image description is",
+        "a text model response to the image",
     )
 
     /** Words that mean the model is talking about the photograph instead of the scene. */
@@ -124,14 +136,21 @@ object Arabic {
         }
         working = kept.joinToString(" ").trim()
         if (working.isEmpty()) return ""
-        // Strip one opener if the sentence begins with it.
-        lower = working.lowercase()
-        for (opener in PREAMBLE.sortedByDescending { it.length }) {
-            if (lower.startsWith(opener)) {
-                working = working.substring(opener.length).trimStart(' ', ',', ':', '-')
-                lower = working.lowercase()
-                break
+        // Strip openers until none matches: the model stacks two or three of them, and the
+        // description it is hiding sits behind all of them.
+        var openerGuard = 0
+        while (openerGuard++ < 8) {
+            lower = working.lowercase()
+            var hit = false
+            for (opener in PREAMBLE.sortedByDescending { it.length }) {
+                if (lower.startsWith(opener)) {
+                    working = working.substring(opener.length)
+                        .trimStart(' ', ',', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
+                    hit = true
+                    break
+                }
             }
+            if (!hit) break
         }
         working = working.replace(Regex("\\s+"), " ")
         working = working.replace(Regex("\\s+([,.;:!?])"), "$1")
@@ -145,6 +164,7 @@ object Arabic {
         working = working.replace(Regex("^(there is|there are)\\s+", RegexOption.IGNORE_CASE), "")
         // Any short label followed by a colon: "Main description of the image: …".
         working = stripColonLabel(working)
+        working = working.trim(' ', ',', ';', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
         working = working.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return working.trim()
     }
