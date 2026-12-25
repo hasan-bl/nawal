@@ -20,3 +20,15 @@ CREATE TABLE IF NOT EXISTS key_cooldown (
  reason TEXT,
  PRIMARY KEY (key_id, model)
 );
+
+-- What Google actually allowed, model by model, on each Pacific day: how many requests went
+-- through before the first daily 429, and the quota value Google named when it said no.
+CREATE TABLE IF NOT EXISTS model_daily (
+ day TEXT NOT NULL,
+ model TEXT NOT NULL,
+ ok INTEGER NOT NULL DEFAULT 0,
+ first_429_at TEXT,
+ last_429_at TEXT,
+ quota_value TEXT,
+ PRIMARY KEY (day, model)
+);
