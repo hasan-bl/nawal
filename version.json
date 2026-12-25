@@ -1,8 +1,8 @@
 {
-  "versionCode": 154,
-  "versionName": "2.6.6",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.6/Nawal-2.6.6.apk",
-  "size": 55163758,
-  "sha256": "5a86426aa27fc6d43dc700728312f85088cbd7d980bcfdbcfe53742c725241c9",
-  "notes": "مسار الصوت افتراضياً إمكانية الوصول، تحذير عند انخفاض الصوت، احتياطي إن لم يبدأ الكلام."
+  "versionCode": 155,
+  "versionName": "2.7.0",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.0/Nawal-2.7.0.apk",
+  "size": 77673917,
+  "sha256": "aa75d51731ed13192a3ceb5b95ac226ff495db7ec449b9fc8360a59ac891a82c",
+  "notes": "التعرف على الوجوه على الجهاز: من أمامي؟، تسجيل الأشخاص بالأسماء، وزر تفعيل. الوجوه تبقى على الهاتف ولا تُحفظ صور."
 }
