@@ -1,8 +1,8 @@
 {
-  "versionCode": 163,
-  "versionName": "2.7.8",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.8/Nawal-2.7.8.apk",
-  "size": 69456166,
-  "sha256": "80f9948705a10a40ba9f9102da9edc71487405652bcb0fb69a0ff15dc076f0dd",
-  "notes": "الوصف يُنطق مرة واحدة: لا إعادة نطق إلا عند خطأ صريح من محرك النطق. والتسجيل يأخذ أوضح وجه ولا يرفض، ورسائل أوضح في التحديث."
+  "versionCode": 164,
+  "versionName": "2.7.9",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.7.9/Nawal-2.7.9.apk",
+  "size": 70540202,
+  "sha256": "005d75df51572f3087691e8d69b3f1f910991feca98ca39912844855250c87f0",
+  "notes": "كاشف وجوه بعيد المدى: صندوق واحد لكل وجه بدل عدة صناديق، وإشارة صوتية عند تسجيل الأكبر من عدة وجوه."
 }
