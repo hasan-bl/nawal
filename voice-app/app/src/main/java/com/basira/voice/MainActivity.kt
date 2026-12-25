@@ -43,15 +43,14 @@ class MainActivity : Activity() {
             setOnClickListener { startDownload() }
         }
         val openSettings = Button(this).apply {
-            text = "افتح إعدادات محرك النطق"
+            text = "افتح إعدادات الصوت في أندرويد"
             textSize = 18f
-            setOnClickListener {
-                runCatching {
-                    startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
-                }.onFailure {
-                    Toast.makeText(this@MainActivity, "افتح الإعدادات، ثم الإخراج الصوتي، ثم محرك النطق.", Toast.LENGTH_LONG).show()
-                }
-            }
+            setOnClickListener { openVoiceSettings() }
+        }
+        val hint = TextView(this).apply {
+            text = "بعد أن يجهز الصوت: من إعدادات أندرويد اختر «الإخراج الصوتي»، ثم «المحرك المفضل»، ثم «صوت نوال». عندها ينطق كل تطبيق عربي بهذا الصوت، بما فيه إبصار وجيشو."
+            textSize = 17f
+            setPadding(0, 24, 0, 0)
         }
         layout.addView(title)
         layout.addView(status)
@@ -59,8 +58,34 @@ class MainActivity : Activity() {
         layout.addView(percent)
         layout.addView(download)
         layout.addView(openSettings)
+        layout.addView(hint)
         setContentView(layout)
         refresh()
+    }
+
+    /**
+     * Opens the screen where the preferred speech engine is chosen. The assistant settings are
+     * never opened: this is about text-to-speech, and a wrong screen wastes his time.
+     */
+    private fun openVoiceSettings() {
+        val candidates = listOf(
+            Intent("com.android.settings.TTS_SETTINGS"),
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            Intent("android.settings.SETTINGS"),
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolved = runCatching { packageManager.resolveActivity(intent, 0) }.getOrNull()
+            if (resolved != null) {
+                val opened = runCatching { startActivity(intent) }.isSuccess
+                if (opened) return
+            }
+        }
+        Toast.makeText(
+            this,
+            "افتح إعدادات أندرويد، ثم الإخراج الصوتي، ثم المحرك المفضل، واختر «صوت نوال».",
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     private fun refresh(keepStatus: Boolean = false) {
