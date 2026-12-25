@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,7 +46,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -96,6 +100,19 @@ class MainActivity : ComponentActivity() {
     private var loop: Job? = null
     private var lastSpoken: String = ""
 
+    // 2.7.0: who is in front of him. Off until he turns it on, and the visual work has a thread of
+    // its own so it can never slow the description down.
+    private var recognitionOn by mutableStateOf(false)
+    private var frameFaces = 0
+    private var frameSidecarMs = 0L
+    private var frameName = ""
+    private var frameConf = 0f
+    private var peopleVersion by mutableStateOf(0)
+    private var pendingDelete by mutableStateOf("")
+    private val faceTracker = Recognition.Tracker()
+    private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
+    private val vision = visionThread.asCoroutineDispatcher()
+
     private var pendingDescribe = false
     private var pendingLoop = false
 
@@ -139,6 +156,7 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) { purgeNeuralVoice(context) }
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             localOn = Local.enabled(context)
+            recognitionOn = Recognition.enabled(context)
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getInt("interval", 6)
                 .coerceAtLeast(6)
@@ -163,6 +181,7 @@ class MainActivity : ComponentActivity() {
             "voice" -> VoiceScreen(context)
             "update" -> UpdateScreen(context)
             "log" -> LogScreen(context)
+            "people" -> PeopleScreen(context)
             else -> MainScreen(context)
         }
     }
@@ -297,6 +316,36 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text(if (Local.detailed(context)) "الوصف: مفصل" else "الوصف: قصير", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val on = !recognitionOn
+                    recognitionOn = on
+                    Recognition.setEnabled(context, on)
+                    faceTracker.reset()
+                    Trace.event(context, "press: recognition " + on)
+                    status = if (on) "التعرف على الوجوه: مفعّل. سيسمّي من تعرفه بعد الوصف."
+                    else "التعرف على الوجوه: موقوف."
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
+                    contentDescription = "التعرف على الوجوه"
+                    stateDescription = if (recognitionOn) "مفعّل" else "موقوف"
+                },
+            ) { Text(if (recognitionOn) "التعرف على الوجوه: مفعّل" else "التعرف على الوجوه: موقوف", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: who")
+                    lifecycleScope.launch { whoIsHere() }
+                },
+                modifier = Modifier.fillMaxWidth().height(72.dp),
+            ) { Text("من أمامي؟", fontSize = 24.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: people")
+                    screen = "people"
+                    status = "الأشخاص"
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("الأشخاص: سجّل شخصاً", fontSize = 20.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: voice")
@@ -813,6 +862,10 @@ class MainActivity : ComponentActivity() {
         frameStage = "ok"
         frameError = ""
         frameLength = if (Local.detailed(this)) "detailed" else "short"
+        frameFaces = 0
+        frameSidecarMs = 0L
+        frameName = ""
+        frameConf = 0f
         val imageCapture = when {
             capture != null -> capture!!
             hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: return ""
@@ -861,8 +914,17 @@ class MainActivity : ComponentActivity() {
             return ""
         }
         status = "أصف الصورة"
+        // The visual side works beside the description on its own single thread, and waits out the
+        // model's prefill first: it must never take the CPU the first words need.
+        val faceJob = if (Recognition.enabled(this)) {
+            lifecycleScope.async(vision) {
+                delay(1200)
+                Vision.analyse(this@MainActivity, raw)
+            }
+        } else null
         val answer = answer(bytes)
         if (answer.isBlank()) {
+            faceJob?.cancel()
             status = "لم يصل وصف"
             if (frameStage == "ok") {
                 frameStage = "answer"
@@ -872,11 +934,13 @@ class MainActivity : ComponentActivity() {
             return ""
         }
         frameChars = answer.length
+        val faceLine = mergeFaces(faceJob)
         reportFrame()
         status = answer
-        spoken = answer
-        // The one thing the app speaks: the description itself.
+        spoken = if (faceLine == null) answer else answer + "\n" + faceLine
+        // The one thing the app speaks by itself: the description. A name follows it, never over it.
         sayDescription(this, answer)
+        if (faceLine != null) Speak.sayNext(this, faceLine)
         return answer
     }
 
@@ -1037,6 +1101,10 @@ class MainActivity : ComponentActivity() {
                 " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
                 " tts=" + ttsUsed +
                 " stream=" + Speak.stream(this) +
+                " volume=" + Speak.volume(this) +
+                " recognition=" + (if (Recognition.enabled(this)) "on" else "off") +
+                " faces=" + frameFaces + " sidecar=" + frameSidecarMs + "ms" +
+                (if (frameName.isBlank()) "" else " name=" + frameName + " conf=" + frameConf) +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
                 "\" arabic=\"" + clip(frameArabic) + "\"",
@@ -1068,10 +1136,9 @@ class MainActivity : ComponentActivity() {
             while (isActive && running) {
                 val startedAt = System.currentTimeMillis()
                 val text = describeOnce()
-                if (text.isNotBlank() && !same(text, lastSpoken)) {
-                    lastSpoken = text
-                    sayDescription(this@MainActivity, text)
-                }
+                // describeOnce has already spoken the description; speaking it again here would
+                // cut whatever was queued behind it, and the name is queued there.
+                if (text.isNotBlank()) lastSpoken = text
                 val spent = System.currentTimeMillis() - startedAt
                 val budget = intervalSec * 1000L
                 Trace.mark(this@MainActivity, "loop: frame ms=" + spent + " budget=" + budget + " chars=" + text.length)
@@ -1112,6 +1179,185 @@ class MainActivity : ComponentActivity() {
         var common = 0
         for (index in 0 until shorter) if (x[index] == y[index]) common++
         return common.toDouble() / shorter > 0.85
+    }
+
+    /** Folds the face sidecar into the frame and returns the words to say after the description. */
+    private suspend fun mergeFaces(job: kotlinx.coroutines.Deferred<Vision.Frame>?): String? {
+        val frame = job?.let { runCatching { it.await() }.getOrNull() } ?: return null
+        frameFaces = frame.faces.size
+        frameSidecarMs = frame.ms
+        if (frame.faces.isEmpty()) return null
+        val people = withContext(Dispatchers.IO) { Recognition.people(this@MainActivity) }
+        if (people.isEmpty()) return null
+        val match = Recognition.bestMatch(people, frame.faces[0].embedding)
+        frameConf = match.score
+        val words = faceTracker.observe(match)
+        if (words != null) frameName = match.person?.name ?: ""
+        Trace.event(
+            this,
+            "faces: n=" + frame.faces.size + " sidecar=" + frame.ms + "ms score=" + match.score +
+                " second=" + match.runnerUp + " sure=" + match.sure +
+                (if (words == null) "" else " said=" + words),
+        )
+        return words
+    }
+
+    /** The camera, asked for once, with one honest line when it cannot be opened. */
+    private suspend fun cameraFor(): ImageCapture? {
+        capture?.let { return it }
+        if (!hasCameraPermission()) {
+            status = "أحتاج إذن الكاميرا أولاً"
+            permission.launch(Manifest.permission.CAMERA)
+            return null
+        }
+        if (!openCameraAndWait()) {
+            status = "تعذّر فتح الكاميرا"
+            return null
+        }
+        return capture
+    }
+
+    /** «من أمامي؟»: one photo, faces only. He asked who, not what, so nothing is described. */
+    private suspend fun whoIsHere() {
+        describeLock.withLock {
+            val imageCapture = cameraFor() ?: return@withLock
+            status = "أنظر"
+            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: run {
+                status = "تعذّر التصوير"
+                return@withLock
+            }
+            val raw = withContext(Dispatchers.IO) { file.readBytes() }
+            file.delete()
+            val frame = withContext(vision) { Vision.analyse(this@MainActivity, raw) }
+            frameFaces = frame.faces.size
+            frameSidecarMs = frame.ms
+            Trace.event(this, "who: faces=" + frame.faces.size + " sidecar=" + frame.ms + "ms note=" + frame.note)
+            val people = withContext(Dispatchers.IO) { Recognition.people(this@MainActivity) }
+            val answer = when {
+                frame.faces.isEmpty() -> "لا أرى وجهاً أمامي. قرّب الهاتف أو أضف ضوءاً."
+                people.isEmpty() -> "أرى " + frame.faces.size + " وجهاً، لكن لا أعرف أحداً بعد. سجّل من تعرفه من شاشة الأشخاص."
+                else -> {
+                    val lines = ArrayList<String>()
+                    for (face in frame.faces) {
+                        val match = Recognition.bestMatch(people, face.embedding)
+                        Trace.event(this, "who: score=" + match.score + " second=" + match.runnerUp + " sure=" + match.sure)
+                        lines.add(Recognition.announce(match) ?: "لا أعرف هذا الوجه")
+                    }
+                    lines.joinToString("، ")
+                }
+            }
+            status = answer
+            spoken = answer
+            Speak.sayTimed(this, answer) { ms -> Trace.mark(this, "who: spoken ms=" + ms) }
+        }
+    }
+
+    /** Enrolment: a name he types or dictates, then three photos of one face. */
+    private suspend fun enrollPerson(name: String) {
+        if (name.isBlank()) {
+            status = "اكتب الاسم أولاً، بإملاء جيشو."
+            Speak.sayTimed(this, status) { }
+            return
+        }
+        describeLock.withLock {
+            val imageCapture = cameraFor() ?: return@withLock
+            val vectors = ArrayList<FloatArray>()
+            for (round in 1..3) {
+                status = "صورة " + round + " من ثلاث. انظر إلى الكاميرا"
+                Speak.sayTimed(this, status) { }
+                delay(1200)
+                val file = runCatching { shoot(imageCapture) }.getOrNull() ?: continue
+                val raw = withContext(Dispatchers.IO) { file.readBytes() }
+                file.delete()
+                val frame = withContext(vision) { Vision.analyse(this@MainActivity, raw) }
+                Trace.event(this, "enroll: round=" + round + " faces=" + frame.faces.size + " sidecar=" + frame.ms + "ms")
+                if (frame.faces.size != 1) {
+                    val why = if (frame.faces.isEmpty()) {
+                        "لم أجد وجهاً. قرّب الهاتف أو أضف ضوءاً، ثم أعد التسجيل."
+                    } else {
+                        "أرى أكثر من وجه. اجعل وجهاً واحداً في الصورة، ثم أعد التسجيل."
+                    }
+                    status = why
+                    spoken = why
+                    Speak.sayTimed(this, why) { }
+                    return@withLock
+                }
+                vectors.add(frame.faces[0].embedding)
+            }
+            if (vectors.isEmpty()) {
+                status = "لم أستطع تسجيل " + name + ". أعد المحاولة."
+                return@withLock
+            }
+            Recognition.enroll(this, name, vectors)
+            val done = "سجلت " + name + "، " + vectors.size + " صور."
+            status = done
+            spoken = done
+            Trace.event(this, "enroll: saved name=" + name + " photos=" + vectors.size)
+            Speak.sayTimed(this, done) { }
+            peopleVersion++
+        }
+    }
+
+    @Composable
+    private fun PeopleScreen(context: android.content.Context) {
+        var typed by remember { mutableStateOf("") }
+        val people = remember(peopleVersion) { Recognition.people(context) }
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(text = status, color = Color.White, fontSize = 18.sp)
+            Text(
+                text = "اكتب اسم الشخص في الحقل، بإملاء جيشو، ثم اضغط سجّل. ثلاث صور تكفي، ووجه واحد في كل صورة.",
+                color = Color.White,
+                fontSize = 18.sp,
+            )
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                label = { Text("اسم الشخص") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = {
+                    Trace.event(context, "press: enroll")
+                    lifecycleScope.launch { enrollPerson(typed.trim()) }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text("سجّل هذا الشخص", fontSize = 20.sp) }
+            if (people.isEmpty()) {
+                Text(text = "لا أحد مسجَّل بعد.", color = Color.White, fontSize = 18.sp)
+            } else {
+                for (person in people) {
+                    Button(
+                        onClick = {
+                            if (pendingDelete == person.id) {
+                                Recognition.forget(context, person.id)
+                                pendingDelete = ""
+                                peopleVersion++
+                                status = "حذفت " + person.name + ". لا صور محفوظة، فحُذف كل شيء عنه."
+                                Trace.event(context, "press: delete " + person.name)
+                            } else {
+                                pendingDelete = person.id
+                                status = "اضغط مرة أخرى لحذف " + person.name
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                    ) {
+                        Text(
+                            if (pendingDelete == person.id) "اضغط مرة أخرى لحذف " + person.name
+                            else "احذف " + person.name + "، " + person.embeddings.size + " صور",
+                            fontSize = 18.sp,
+                        )
+                    }
+                }
+            }
+            Button(
+                onClick = {
+                    screen = "main"
+                    status = ""
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 18.sp) }
+        }
     }
 
     private suspend fun shoot(imageCapture: ImageCapture): File = withContext(Dispatchers.IO) {

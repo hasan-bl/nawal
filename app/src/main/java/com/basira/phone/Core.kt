@@ -522,6 +522,25 @@ object Speak {
         return runCatching { manager.getStreamVolume(streamType) }.getOrDefault(-1)
     }
 
+    /**
+     * Queues a short line behind whatever is being spoken instead of cutting it.
+     *
+     * The description owns the voice; a name is added after it. Speaking the name with QUEUE_FLUSH
+     * would chop the description in half, which is worse than the name arriving a second later.
+     */
+    fun sayNext(context: Context, text: String) {
+        if (text.isBlank()) return
+        runCatching {
+            if (tts == null) start(context)
+            if (!languageSet) {
+                runCatching { tts?.language = Locale("ar") }
+                languageSet = true
+            }
+            val result = tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "nawal-n-" + System.currentTimeMillis())
+            if (result != TextToSpeech.SUCCESS) Trace.event(context, "voice: queued line refused code=" + result)
+        }
+    }
+
     fun sayTimed(context: Context, text: String, onSpoken: (Long) -> Unit) {
         if (text.isBlank()) return
         // Never go silent without a reason he can act on.
