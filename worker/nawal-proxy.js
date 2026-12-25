@@ -1088,6 +1088,15 @@ async function releaseMetadata(version) {
 // The separate voice app ("صوت نوال"): its own APK, its own release, served from the same host so
 // his phone downloads it over the route we know works for him rather than straight from GitHub.
 const VOICE_ASSET_RE = /(voice|sawt|نطق|صوت)/i;
+// Pinned so the route never depends on api.github.com, which rate-limits shared egress. A newer
+// release is picked up from voice/version.json in the repo when the build team commits it.
+const VOICE_RELEASE = {
+  tag: "voice-v1.0.0",
+  asset: "NawalVoice-1.0.0.apk",
+  version: "1.0.0",
+  size: 9613743,
+  sha256: "71e8b8942b8ee641077ebc51ba7f3e037e372536b69182cdc75b868ee042ec55",
+};
 const VOICE_EXPECTED_SIZE = 9613743;
 
 const MODEL_FILES = {
@@ -1160,55 +1169,38 @@ async function voiceAsset(env) {
   if (env && env.VOICE_ASSET_URL) {
     return {
       url: String(env.VOICE_ASSET_URL),
-      name: "SawtNawal.apk",
-      size: Number(env.VOICE_APK_SIZE || VOICE_EXPECTED_SIZE),
-      tag: String(env.VOICE_VERSION || ""),
-      digest: String(env.VOICE_SHA256 || ""),
+      name: String(env.VOICE_APK_NAME || "NawalVoice.apk"),
+      size: Number(env.VOICE_APK_SIZE || VOICE_RELEASE.size),
+      tag: String(env.VOICE_VERSION || VOICE_RELEASE.version),
+      version: String(env.VOICE_VERSION || VOICE_RELEASE.version),
+      digest: String(env.VOICE_SHA256 || VOICE_RELEASE.sha256),
     };
   }
-  const cache = caches.default;
-  const key = new Request("https://nawal-proxy.internal/voice-asset-v1");
-  const hit = await cache.match(key);
-  if (hit) {
-    try {
-      return await hit.json();
-    } catch (error) {
-      // a broken cache entry must not break the download
-    }
-  }
-  let found = null;
+
+  // A committed voice/version.json wins, so a new release needs no worker change.
+  let declared = null;
   try {
-    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
-      headers: { "user-agent": "nawal-proxy", accept: "application/vnd.github+json" },
+    const res = await fetch(`https://raw.githubusercontent.com/${REPO}/main/voice/version.json`, {
+      headers: { "cache-control": "no-cache", "user-agent": "nawal-proxy" },
     });
-    if (res.ok) {
-      const releases = await res.json();
-      for (const release of releases) {
-        const tag = String(release.tag_name || "");
-        const title = String(release.name || "");
-        for (const asset of release.assets || []) {
-          const name = String(asset.name || "");
-          if (!/\.apk$/i.test(name)) continue;
-          if (!VOICE_ASSET_RE.test(name) && !VOICE_ASSET_RE.test(tag) && !VOICE_ASSET_RE.test(title)) continue;
-          if (found && Date.parse(found.published) >= Date.parse(release.published_at || 0)) continue;
-          found = {
-            url: asset.browser_download_url,
-            name,
-            size: Number(asset.size || 0),
-            tag,
-            digest: String(asset.digest || ""),
-            published: release.published_at,
-          };
-        }
-      }
-    }
+    if (res.ok) declared = await res.json();
   } catch (error) {
-    return null;
+    declared = null;
   }
-  if (!found) return null;
-  const body = JSON.stringify(found);
-  await cache.put(key, new Response(body, { headers: { "content-type": "application/json", "cache-control": "public, max-age=300" } }));
-  return found;
+
+  const tag = String((declared && (declared.tag || declared.release)) || VOICE_RELEASE.tag);
+  const asset = String((declared && declared.asset) || VOICE_RELEASE.asset);
+  const version = String((declared && declared.versionName) || VOICE_RELEASE.version);
+  const size = Number((declared && declared.size) || VOICE_RELEASE.size);
+  const sha256 = String((declared && declared.sha256) || VOICE_RELEASE.sha256).toLowerCase();
+  return {
+    url: `https://github.com/${REPO}/releases/download/${tag}/${asset}`,
+    name: asset,
+    size,
+    tag,
+    version,
+    digest: sha256,
+  };
 }
 
 /** "voice-1.2.0" or "v1.2.0" or "SawtNawal-1.2.0.apk" all give "1.2.0". */
@@ -1223,27 +1215,12 @@ function voiceVersionOf(asset) {
 async function serveVoiceVersion(env) {
   const asset = await voiceAsset(env);
   if (!asset) return json({ error: "unavailable" }, 404);
-  let sha256 = String(asset.digest || "").replace(/^sha256:/i, "").toLowerCase();
-  let version = voiceVersionOf(asset);
-  let size = Number(asset.size || 0);
-  try {
-    const res = await fetch(`https://raw.githubusercontent.com/${REPO}/main/voice/version.json`, {
-      headers: { "cache-control": "no-cache", "user-agent": "nawal-proxy" },
-    });
-    if (res.ok) {
-      const src = await res.json();
-      if (typeof src.versionName === "string" && VERSION_RE.test(src.versionName.trim())) version = src.versionName.trim();
-      if (Number.isFinite(Number(src.size)) && Number(src.size) > 0) size = Number(src.size);
-      if (/^[0-9a-f]{64}$/i.test(String(src.sha256 || ""))) sha256 = String(src.sha256).toLowerCase();
-    }
-  } catch (error) {
-    // the release asset alone is enough
-  }
+  const sha256 = String(asset.digest || "").replace(/^sha256:/i, "").toLowerCase();
   return json({
-    version,
-    versionCode: Number((asset.tag || "").match(/[0-9]+$/)?.[0] || 0) || null,
-    size,
-    sha256: sha256 || null,
+    version: asset.version,
+    versionCode: Number(String(asset.version).split(".").pop() || 0) || null,
+    size: Number(asset.size || 0),
+    sha256: /^[0-9a-f]{64}$/.test(sha256) ? sha256 : null,
     url: "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/voice/latest.apk",
     apk: asset.name,
   }, 200, { "cache-control": "public, max-age=60" });
@@ -1274,7 +1251,7 @@ async function serveVoiceApk(request, env) {
   if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
   out.set("content-disposition", `attachment; filename="${asset.name}"`);
   out.set("cache-control", "public, max-age=60");
-  out.set("x-voice-version", voiceVersionOf(asset) || "");
+  out.set("x-voice-version", String(asset.version || ""));
   return new Response(request.method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     headers: out,
