@@ -452,9 +452,13 @@ object Speak {
      * and it gives up the moment a sentence starts. When it finishes, his saved rate follows the
      * measured ceiling once: he asked for the fastest the phone can do.
      */
-    fun probeRate(context: Context) {
+    fun probeRate(context: Context, follow: Boolean = true, force: Boolean = false) {
         val app = context.applicationContext
         if (probing) return
+        if (screenOpen && !force) {
+            Trace.event(app, "rate: probe skipped, the voice screen is open")
+            return
+        }
         val key = (engine(app) ?: "default") + "|" + (voice(app) ?: "default") + "|" + android.os.Build.VERSION.SDK_INT
         if (prefs(app).getString(KEY_PROBE_KEY, null) == key) return
         probing = true
@@ -472,8 +476,11 @@ object Speak {
                     val ms = measure(app, probeEngine, rate)
                     steps.add(Rate.Step(rate, ms))
                     if (ms <= 0) break
-                    if (speaking) {
-                        Trace.event(app, "rate: probe stopped, a sentence started")
+                    if (speaking || (screenOpen && !force)) {
+                        Trace.event(
+                            app,
+                            "rate: probe stopped, " + (if (speaking) "a sentence started" else "the voice screen opened"),
+                        )
                         break
                     }
                 }
@@ -488,7 +495,7 @@ object Speak {
                     "rate: probe " + steps.joinToString(" ") + " -> ceiling=" + measured +
                         " engine=" + (engine(app) ?: "default") + " voice=" + (voice(app) ?: "default"),
                 )
-                if (!prefs(app).getBoolean(KEY_FOLLOWED, false)) {
+                if (follow && !prefs(app).getBoolean(KEY_FOLLOWED, false)) {
                     prefs(app).edit().putBoolean(KEY_FOLLOWED, true).apply()
                     val now = rate(app)
                     if (measured > now) {
@@ -556,21 +563,71 @@ object Speak {
         ready = false
     }
 
+    private const val KEY_ENGINES = "engines_cache"
+
     /** Every text-to-speech engine installed on the phone, as package to label. */
     fun engines(context: Context): List<Pair<String, String>> {
         val intent = android.content.Intent("android.intent.action.TTS_SERVICE")
         val manager = context.packageManager
         val found = runCatching { manager.queryIntentServices(intent, 0) }.getOrDefault(emptyList())
-        return found.mapNotNull { info ->
+        val list = found.mapNotNull { info ->
             val pkg = info.serviceInfo?.packageName ?: return@mapNotNull null
             val label = runCatching { manager.getApplicationLabel(manager.getApplicationInfo(pkg, 0)).toString() }
                 .getOrDefault(pkg)
             pkg to label
         }.distinctBy { it.first }
+        if (list.isNotEmpty()) {
+            prefs(context).edit().putString(KEY_ENGINES, encodePairs(list)).apply()
+        }
+        return list
     }
 
-    /** The voices of one engine, Arabic first. Needs a live engine, so it is done on demand. */
-    fun voices(context: Context, packageName: String?): List<android.speech.tts.Voice> {
+    /**
+     * The installed engines without asking the package manager, when one is already known.
+     *
+     * The voice screen draws from this so it never waits on a system query while he is scrolling.
+     */
+    fun cachedEngines(context: Context): List<Pair<String, String>> {
+        val cached = decodePairs(prefs(context).getString(KEY_ENGINES, null))
+        if (cached.isNotEmpty()) return cached
+        return runCatching { engines(context) }.getOrDefault(emptyList())
+    }
+
+    /** One voice as the screen needs it: a name to save, a locale to read, a label to speak. */
+    class VoiceLine(val name: String, val locale: String, val label: String) {
+        val arabic: Boolean get() = locale.startsWith("ar")
+    }
+
+    internal fun encodeVoices(lines: List<VoiceLine>): String = lines.joinToString("\n") { line ->
+        clean(line.name) + "\t" + clean(line.locale) + "\t" + clean(line.label)
+    }
+
+    internal fun decodeVoices(text: String?): List<VoiceLine> = (text ?: "").split("\n").mapNotNull { line ->
+        val parts = line.split("\t")
+        if (parts.size < 3 || parts[0].isBlank()) null else VoiceLine(parts[0], parts[1], parts[2])
+    }
+
+    private fun clean(value: String) = value.replace('\n', ' ').replace('\t', ' ')
+
+    internal fun encodePairs(pairs: List<Pair<String, String>>): String =
+        pairs.joinToString("\n") { clean(it.first) + "\t" + clean(it.second) }
+
+    internal fun decodePairs(text: String?): List<Pair<String, String>> =
+        (text ?: "").split("\n").mapNotNull { line ->
+            val parts = line.split("\t")
+            if (parts.size < 2 || parts[0].isBlank()) null else parts[0] to parts[1]
+        }
+
+    private fun voicesKey(packageName: String?) = "voices_" + (packageName ?: "default")
+
+    /**
+     * The voices of one engine, Arabic first.
+     *
+     * This binds the engine and waits for it, so it is only ever called off the main thread. What
+     * it learns is kept, and the screen reads the kept copy: binding an engine every time the
+     * voice screen opened is what made the app feel heavy.
+     */
+    fun voices(context: Context, packageName: String?): List<VoiceLine> {
         // The engine answers with its voices only after it has initialised. Reading them straight
         // after construction is what made the list look empty on his phone.
         val latch = java.util.concurrent.CountDownLatch(1)
@@ -584,9 +641,21 @@ object Speak {
         runCatching { instance.shutdown() }
         if (list.isEmpty()) {
             Trace.event(context, "voice: engine " + (packageName ?: "default") + " returned no voices")
+            return emptyList()
         }
-        return list.filter { it.locale.language == "ar" }.sortedBy { it.name } + list.filter { it.locale.language != "ar" }
+        val ordered = list.filter { it.locale.language == "ar" }.sortedBy { it.name } +
+            list.filter { it.locale.language != "ar" }
+        val lines = ordered.map { VoiceLine(it.name, it.locale.toLanguageTag(), it.locale.displayName) }
+        prefs(context).edit().putString(voicesKey(packageName), encodeVoices(lines)).apply()
+        return lines
     }
+
+    /** The voices already known for an engine, read without binding anything. */
+    fun cachedVoices(context: Context, packageName: String?): List<VoiceLine> =
+        decodeVoices(prefs(context).getString(voicesKey(packageName), null))
+
+    /** True while the voice screen is on the glass: nothing heavy runs behind it. */
+    @Volatile var screenOpen = false
 
     fun start(context: Context) {
         if (tts != null) return

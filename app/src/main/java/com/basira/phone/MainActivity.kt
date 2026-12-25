@@ -15,6 +15,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -228,7 +230,16 @@ class MainActivity : ComponentActivity() {
             // its own engine instance, so it can never cut a sentence he is hearing.
             lifecycleScope.launch {
                 delay(6000)
-                withContext(Dispatchers.IO) { Speak.probeRate(context) }
+                var waits = 0
+                while (Speak.screenOpen && waits < 12) {
+                    delay(5000)
+                    waits++
+                }
+                if (Speak.screenOpen) {
+                    Trace.event(context, "rate: probe left for the next launch, the voice screen stayed open")
+                } else {
+                    withContext(Dispatchers.IO) { Speak.probeRate(context) }
+                }
             }
             hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getBoolean("a11y_hide_texts", false)
@@ -237,7 +248,11 @@ class MainActivity : ComponentActivity() {
             // Check once at startup and fix it instead of waiting for him to notice.
             lifecycleScope.launch {
                 val chosen = Speak.engine(context)
-                val found = withContext(Dispatchers.IO) { Speak.voices(context, chosen) }
+                // No engine is bound at launch when its voices are already known: that bind costs
+                // what it cost on the voice screen, and it ran on every single launch.
+                val known = Speak.cachedVoices(context, chosen)
+                val found = if (known.isNotEmpty()) known
+                else withContext(Dispatchers.IO) { Speak.voices(context, chosen) }
                 if (found.isNotEmpty()) return@launch
                 Trace.event(context, "voice: engine " + (chosen ?: "default") + " returned no voices at startup")
                 val line = if (chosen != null) {
@@ -509,42 +524,69 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * One short sentence at each quarter, never a stream of numbers: a percentage read aloud every
-     * second is noise, and it talks over the description.
+     * A short line at a quarter, a half and three quarters, with the real number in it.
+     *
+     * Nothing automatic beyond that: a number read every ten percent talks over the description,
+     * and the one thing he asked for is to press and hear the number whenever he wants it. A
+     * hundred percent is the completion sentence, said by whoever finished the download.
      */
-    private fun announceMilestone(context: android.content.Context, fraction: Float, what: String) {
-        val percent = (fraction * 100).toInt()
+    private fun announcePercent(context: android.content.Context, fraction: Float, what: String) {
+        val percent = (fraction * 100).toInt().coerceIn(0, 100)
         val milestone = when {
-            percent >= 100 -> 100
             percent >= 75 -> 75
             percent >= 50 -> 50
             percent >= 25 -> 25
             else -> 0
         }
         if (milestone <= announcedMilestone) return
+        // A line that is skipped because he is hearing a sentence is said at the next boundary,
+        // with the number it has reached by then: it is never queued behind the description.
+        if (Speak.speaking) return
         announcedMilestone = milestone
-        val line = when (milestone) {
-            100 -> what + " اكتمل."
-            75 -> "بقي ربع " + what + "."
-            50 -> "نصف " + what + "."
-            else -> "بدأ " + what + "."
-        }
-        Trace.mark(context, "progress: " + milestone + " " + what)
-        Speak.sayNext(context, line)
+        Trace.mark(context, "progress: " + percent + "% " + what)
+        Speak.sayNext(context, what + " " + percent + " بالمئة.")
     }
 
-    /** A bar that fills, with the percentage under it and a value a screen reader can read. */
+    /** A press on the download element: the number, right now, and nothing else changes. */
+    private fun askProgress(context: android.content.Context) {
+        val percent = if (downloadProgress >= 0f) (downloadProgress * 100).toInt().coerceIn(0, 100) else -1
+        val line = if (percent >= 0) "التنزيل " + percent + " بالمئة" else "لا يوجد تنزيل الآن"
+        Trace.mark(context, "download: asked percent=" + percent)
+        status = line
+        spoken = line
+        Speak.sayTimed(context, line) { }
+    }
+
+    /** A second press while a download runs says where it is, and starts nothing new. */
+    private fun alreadyDownloading(context: android.content.Context) {
+        val percent = if (downloadProgress >= 0f) (downloadProgress * 100).toInt().coerceIn(0, 100) else -1
+        val line = if (percent >= 0) "التنزيل شغال، وصل " + percent + " بالمئة" else "التنزيل شغال"
+        Trace.mark(context, "download: second press busy=" + busy + " percent=" + percent)
+        status = line
+        spoken = line
+        Speak.sayTimed(context, line) { }
+    }
+
+    /**
+     * A bar that fills, and a press that says where the download is.
+     *
+     * It is the one element on the screen he can reach at any moment to hear the number, so it is
+     * tall enough to touch, it is a button, and a press only speaks: it never starts or stops a
+     * download. It is not a live region, so it never talks over the description by itself.
+     */
     @Composable
-    private fun DownloadProgress(label: String, progress: Float) {
+    private fun DownloadProgress(label: String, progress: Float, onAsk: () -> Unit) {
         val percent = (progress * 100).toInt().coerceIn(0, 100)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
-                // A progress bar that announces itself talks over the description: silenced.
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(18.dp)
-                    .silent(),
+                    .height(32.dp)
+                    .clickable { onAsk() }
+                    .semantics {
+                        contentDescription = label + " " + percent + " بالمئة. اضغط لتسمع النسبة"
+                    },
             )
             Text(text = percent.toString() + "%", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
         }
@@ -581,7 +623,7 @@ class MainActivity : ComponentActivity() {
     private fun startUpdateDownload(context: android.content.Context) {
         val info = updateInfo ?: return
         if (busy.isNotEmpty()) {
-            status = "هناك تنزيل جارٍ الآن"
+            alreadyDownloading(context)
             return
         }
         busy = "update"
@@ -591,9 +633,15 @@ class MainActivity : ComponentActivity() {
         status = "أنزّل التحديث"
         lifecycleScope.launch {
             val target = File(context.cacheDir, "Nawal-" + info.versionName + ".apk")
+            val startedAt = System.currentTimeMillis()
+            var lastLine = ""
+            Trace.event(context, "update: download start version=" + info.versionName + " size=" + info.size)
             val ok = withContext(Dispatchers.IO) {
                 Downloader.fetch(
-                    log = { line -> Trace.mark(context, line) },
+                    log = { line ->
+                        lastLine = line
+                        Trace.mark(context, line)
+                    },
                     name = "update",
                     urls = listOf(info.url, "https://github.com/hasan-bl/nawal/releases/download/v" + info.versionName + "/Nawal-" + info.versionName + ".apk"),
                     target = target,
@@ -601,28 +649,35 @@ class MainActivity : ComponentActivity() {
                     sha = info.sha256,
                     progress = { written, total ->
                         downloadProgress = if (total > 0) written.toFloat() / total else 0f
-                        announceMilestone(context, downloadProgress, "تنزيل التحديث")
+                        announcePercent(context, downloadProgress, "تنزيل التحديث")
                     },
                 )
             }
             busy = ""
             downloadProgress = -1f
-            Trace.event(context, "update: download ok=" + ok)
+            Trace.event(
+                context,
+                "update: download end ok=" + ok + " ms=" + (System.currentTimeMillis() - startedAt) +
+                    " size=" + (if (target.isFile) target.length() else -1L),
+            )
             if (!ok) {
                 val size = if (target.isFile) target.length() else -1L
-                Trace.event(context, "update: download failed size=" + size + " expected=" + info.size)
-                status = if (size > 0 && size != info.size) {
-                    "نزل من التحديث " + size + " بايت بدل " + info.size + ". أعد المحاولة."
-                } else {
-                    "تعذّر تنزيل التحديث. أعد المحاولة، وسيكمل من حيث توقف."
-                }
+                Trace.event(
+                    context,
+                    "update: download stopped size=" + size + " expected=" + info.size + " reason=" + lastLine.take(120),
+                )
+                status = Downloader.reasonAr(lastLine) + " أعد المحاولة، وسيكمل من حيث توقف."
                 spoken = status
                 Speak.sayTimed(context, status) { }
                 return@launch
             }
             downloadedUpdate = target
-            status = "التحديث جاهز. أكمل التركيب من النافذة التي ستظهر."
+            status = "خلص التنزيل، عم نثبّت"
+            spoken = status
+            Speak.sayTimed(context, "خلص التنزيل، عم نثبّت") { }
+            val installStartedAt = System.currentTimeMillis()
             installApk(context, target)
+            Trace.event(context, "update: installer opened ms=" + (System.currentTimeMillis() - installStartedAt))
         }
     }
 
@@ -680,7 +735,9 @@ class MainActivity : ComponentActivity() {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("التحديث", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
-            if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
+            if (downloadProgress >= 0f) {
+                DownloadProgress(downloadLabel, downloadProgress) { askProgress(context) }
+            }
             val info = updateInfo
             if (info != null && info.versionCode > installedVersionCode(context)) {
                 Button(
@@ -724,7 +781,9 @@ class MainActivity : ComponentActivity() {
         ) {
             Text("التنزيلات", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
-            if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
+            if (downloadProgress >= 0f) {
+                DownloadProgress(downloadLabel, downloadProgress) { askProgress(context) }
+            }
             Local.MODELS.forEach { model ->
                 val ready = Local.ready(context, model)
                 val part = Local.partialBytes(context, model)
@@ -788,14 +847,39 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun VoiceScreen(context: android.content.Context) {
+        val openedAt = remember { System.currentTimeMillis() }
         var refresh by remember { mutableStateOf(0) }
-        val engines = remember(refresh) { Speak.engines(context) }
+        // Nothing on this screen asks an engine anything on the main thread: the lists come from
+        // the cache, so the screen is on the glass at once. The engine is asked once, on a
+        // background thread, and only when there is no cache to show.
+        val engines = remember(refresh) { Speak.cachedEngines(context) }
         val current = Speak.engine(context)
-        val voices = remember(refresh, current) {
-            val fromChosen = Speak.voices(context, current)
+        var voices by remember(current) { mutableStateOf(Speak.cachedVoices(context, current)) }
+        LaunchedEffect(Unit) {
+            Trace.event(
+                context,
+                "voice: screen open ms=" + (System.currentTimeMillis() - openedAt) +
+                    " cached=" + (if (voices.isNotEmpty()) "yes" else "no"),
+            )
+        }
+        LaunchedEffect(current) {
+            if (voices.isNotEmpty()) return@LaunchedEffect
+            val started = System.currentTimeMillis()
+            val fromChosen = withContext(Dispatchers.IO) { Speak.voices(context, current) }
             // The engine he picked can be gone (an uninstalled engine leaves its package behind).
             // An empty list is then not "no voices", it is "wrong engine": ask the default one.
-            if (fromChosen.isEmpty() && current != null) Speak.voices(context, null) else fromChosen
+            val list = if (fromChosen.isEmpty() && current != null) {
+                withContext(Dispatchers.IO) { Speak.voices(context, null) }
+            } else fromChosen
+            voices = list
+            Trace.event(
+                context,
+                "voice: voices count=" + list.size + " cached=no load_ms=" + (System.currentTimeMillis() - started),
+            )
+        }
+        DisposableEffect(Unit) {
+            Speak.screenOpen = true
+            onDispose { Speak.screenOpen = false }
         }
         Column(
             modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
@@ -822,16 +906,16 @@ class MainActivity : ComponentActivity() {
                 ) { Text(label + if (pkg == current) " — مختار" else "", fontSize = 17.sp) }
             }
             Text(text = "أصوات عربية في هذا المحرّك:", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
-            voices.filter { it.locale.language == "ar" }.take(6).forEach { voice ->
+            voices.filter { it.arabic }.take(6).forEach { voice ->
                 Button(
                     onClick = {
                         Trace.event(context, "press: voice " + voice.name)
                         Speak.setVoice(context, voice.name)
-                        status = "هذا صوت " + voice.locale.displayName
+                        status = "هذا صوت " + voice.label
                         refresh++
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text(voice.locale.displayName + " — " + voice.name.take(24), fontSize = 16.sp) }
+                ) { Text(voice.label + " — " + voice.name.take(24), fontSize = 16.sp) }
             }
             Button(
                 onClick = {
@@ -966,6 +1050,9 @@ class MainActivity : ComponentActivity() {
             ) { Text("طابق سرعة جيشو", fontSize = 17.sp) }
             Button(
                 onClick = {
+                    // He asked for the fastest this phone can do: measure it now if it was never
+                    // measured, then set the saved rate to the ceiling.
+                    Speak.probeRate(context, follow = false, force = true)
                     Speak.setRate(context, Speak.ceiling(context))
                     Trace.event(context, "press: rate-ceiling")
                     val line = "أقصى سرعة يقبلها محرك الصوت على هذا الهاتف " +
@@ -1031,7 +1118,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startModelDownload(context: android.content.Context, done: () -> Unit) {
         if (busy.isNotEmpty()) {
-            status = "هناك تنزيل جارٍ الآن"
+            alreadyDownloading(context)
             return
         }
         busy = "model"
@@ -1039,6 +1126,7 @@ class MainActivity : ComponentActivity() {
         downloadProgress = 0f
         announcedMilestone = 0
         val model = Local.current(context)
+        var lastLine = ""
         downloadLabel = "نموذج " + model.label
         status = "أبدأ تنزيل نموذج " + model.label + "، " + (model.size / (1024 * 1024)) + " ميغا"
         lifecycleScope.launch {
@@ -1046,25 +1134,28 @@ class MainActivity : ComponentActivity() {
                 Local.ensure(
                     context,
                     model = model,
-                    onProgress = { line -> speakProgress(context, "النموذج", line) },
+                    onProgress = { line ->
+                        lastLine = line
+                        speakProgress(context, "النموذج", line)
+                    },
                     progress = { written, total ->
                         downloadProgress = if (total > 0) written.toFloat() / total else 0f
-                        announceMilestone(context, downloadProgress, "تنزيل النموذج")
+                        announcePercent(context, downloadProgress, "تنزيل النموذج")
                     },
                 )
             }
             busy = ""
             downloadProgress = -1f
-            Trace.event(context, "model download finished ok=" + ok)
-            status = if (ok) "نموذج الوصف جاهز" else "تعذّر تنزيل النموذج. أعد المحاولة، وسيكمل من حيث توقف."
-            status = if (ok) "نموذج الوصف جاهز" else "تعذّر تنزيل النموذج. أعد المحاولة وسيكمل من حيث توقف"
+            Trace.event(context, "model download end ok=" + ok + " reason=" + lastLine.take(120))
+            status = if (ok) "خلص التنزيل. نموذج الوصف جاهز" else Downloader.reasonAr(lastLine) + " أعد المحاولة وسيكمل من حيث توقف"
+            if (ok) Speak.sayTimed(context, "خلص التنزيل. نموذج الوصف جاهز") { }
             done()
         }
     }
 
     private fun startTranslatorDownload(context: android.content.Context, done: () -> Unit) {
         if (busy.isNotEmpty()) {
-            status = "هناك تنزيل جارٍ الآن"
+            alreadyDownloading(context)
             return
         }
         busy = "translator"
@@ -1073,8 +1164,8 @@ class MainActivity : ComponentActivity() {
             val ok = Translation.prepare(context)
             busy = ""
             Trace.event(context, "translator download finished ok=" + ok)
-            status = if (ok) "المترجم جاهز" else Translation.NEEDS_DOWNLOAD
-            status = if (ok) "المترجم جاهز" else "تعذّر تنزيل المترجم. أعد المحاولة وسيكمل من حيث توقف"
+            status = if (ok) "خلص التنزيل. المترجم جاهز" else "تعذّر تنزيل المترجم. أعد المحاولة وسيكمل من حيث توقف"
+            if (ok) Speak.sayTimed(context, "خلص التنزيل. المترجم جاهز") { }
             done()
         }
     }

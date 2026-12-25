@@ -81,7 +81,6 @@ object Downloader {
                         java.io.FileOutputStream(part, append).use { out ->
                             body.byteStream().use { input ->
                                 val buffer = ByteArray(CHUNK)
-                                var sinceMark = 0L
                                 var lastPercent = -1
                                 progress(written, size)
                                 while (true) {
@@ -94,15 +93,13 @@ object Downloader {
                                     if (read <= 0) break
                                     out.write(buffer, 0, read)
                                     written += read
-                                    sinceMark += read
                                     val percent = if (size > 0) (written * 100 / size).toInt() else 0
                                     if (percent != lastPercent) {
                                         lastPercent = percent
                                         progress(written, size)
-                                    }
-                                    if (sinceMark >= size / 10) {
-                                        sinceMark = 0
-                                        log("download: " + name + " " + (written * 100 / size) + "%")
+                                        // Every change of the number, so the log shows the shape of
+                                        // a slow download and not only its tenths.
+                                        log("download: " + name + " " + percent + "% " + written + "/" + size)
                                     }
                                 }
                                 out.flush()
@@ -133,6 +130,27 @@ object Downloader {
         }
         log("download: " + name + " gave up: " + lastReason)
         return false
+    }
+
+    /**
+     * Why a download stopped, in one Arabic sentence he can act on.
+     *
+     * The last line of the log already carries the reason; this only says it in words he can use,
+     * because a download that stops must never stop silently.
+     */
+    fun reasonAr(line: String): String = when {
+        line.isBlank() -> "لم يصل شيء من الخادم."
+        line.contains("cancelled") -> "أوقفت التنزيل."
+        line.contains("404") -> "الملف غير موجود على الخادم."
+        line.contains("hash mismatch") -> "الملف نزل تالفاً."
+        line.contains("size ") -> "التنزيل توقف قبل أن يكتمل."
+        line.contains("http 5") -> "الخادم لا يستجيب الآن."
+        line.contains("http ") -> "الخادم رفض الطلب."
+        line.contains("UnknownHost", true) || line.contains("resolve", true) -> "لا يوجد اتصال بالإنترنت."
+        line.contains("Timeout", true) -> "الاتصال بطيء جداً."
+        line.contains("Socket", true) || line.contains("Connect", true) || line.contains("IOException", true) ->
+            "انقطع الاتصال أثناء التنزيل."
+        else -> "توقف التنزيل."
     }
 
     fun sha256(file: File): String {
