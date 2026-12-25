@@ -1,8 +1,8 @@
 {
-  "versionCode": 167,
-  "versionName": "2.8.2",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.2/Nawal-2.8.2.apk",
-  "size": 70564538,
-  "sha256": "3890ee14cda87d316fdffd82bf97dec9e2aa2860757fd9d2248906fc04deca81",
-  "notes": "تسجيل الوجه بست صور مع توجيه صوتي بين كل صورة، ورفض الصورة البعيدة أو المائلة أو المكررة مع طلب إعادة، ودرجة اتفاق كل صورة في السجل."
+  "versionCode": 168,
+  "versionName": "2.8.3",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.3/Nawal-2.8.3.apk",
+  "size": 61633930,
+  "sha256": "203bb21550da312281706a396ff128e82ff34659d85c3ada94f573b5df7e94c9",
+  "notes": "سقف السرعة صار مقيساً على الهاتف (حتى 4.0 بدل 3.0)، ولا فجوة بين الجمل، وأول جملة تُنطق قبل أن يكتمل الوصف، وحُذفت ثلاثة نماذج غير مستخدمة: الحجم 61.6 ميغابايت بدل 70.56."
 }
