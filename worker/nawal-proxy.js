@@ -860,6 +860,11 @@ const MODEL_FILES = {
     size: 363085824,
     sha256: "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e",
   },
+  "LFM2.5-VL-450M_int4_fixB_v0200.litertlm": {
+    url: "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
+    size: 416989184,
+    sha256: "a9367581f4add81dfc3e95e46ad407a0f0050119f37ffb0321de62142cd92451",
+  },
 };
 
 async function serveModel(request, env, url) {
