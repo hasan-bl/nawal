@@ -212,14 +212,9 @@ object Photo {
 
     /** The edge he chose: 384 fast, 640 default, 1024 accurate. Smaller is much faster. */
     fun edge(context: Context): Int {
-        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "384")
-        return when (value) {
-            "256" -> 256
-            "320" -> 320
-            "640" -> 640
-            "1024" -> 1024
-            else -> 384
-        }
+        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "192")
+        // Two choices only, so one press gets him back if a small frame is too vague.
+        return if (value == "256") 256 else 192
     }
 
     fun setEdge(context: Context, value: String) =

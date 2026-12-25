@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
             val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }
+            withContext(Dispatchers.IO) { purgeNeuralVoice(context) }
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             localOn = Local.enabled(context)
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
@@ -235,17 +236,13 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     val current = Photo.edge(context).toString()
-                    val next = when (current) { "256" -> "320"; "320" -> "384"; "384" -> "640"; "640" -> "1024"; else -> "256" }
+                    val next = if (current == "192") "256" else "192"
                     Photo.setEdge(context, next)
                     Trace.event(context, "press: edge " + next)
                     status = "دقة الصورة: " + next + " بكسل"
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp) }
-            Button(
-                onClick = { measurePrefill(context) },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("قياس سرعة النموذج", fontSize = 18.sp) }
             if (hasTorch) {
                 Button(
                     onClick = {
@@ -461,51 +458,6 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    /** One frame, described at 256, 320 and 384: the first-token ms for each goes to the trace. */
-    private fun measurePrefill(context: android.content.Context) {
-        status = "أقيس النموذج عند ثلاث دقائق. انتظر قليلاً."
-        lifecycleScope.launch {
-            val imageCapture = when {
-                capture != null -> capture!!
-                hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: run {
-                    status = "تعذّر فتح الكاميرا للقياس"
-                    Trace.event(context, "measure: camera not bound")
-                    Trace.flushNow(context)
-                    return@launch
-                }
-                else -> {
-                    status = "أحتاج إذن الكاميرا أولاً"
-                    Trace.event(context, "measure: no camera permission")
-                    Trace.flushNow(context)
-                    return@launch
-                }
-            }
-            val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
-                status = "تعذّر التصوير للقياس"
-                Trace.event(context, "measure: shoot failed " + failure.javaClass.simpleName)
-                Trace.flushNow(context)
-                return@launch
-            }
-            val raw = withContext(Dispatchers.IO) { file.readBytes() }
-            for (edge in listOf(256, 320, 384)) {
-                val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
-                val started = System.currentTimeMillis()
-                val answer = withContext(Dispatchers.IO) { Local.describe(context, bytes) }
-                val spent = System.currentTimeMillis() - started
-                Trace.event(
-                    context,
-                    "measure: edge=" + edge + " ms=" + spent + " bytes=" + bytes.size +
-                        " chars=" + answer.length + " echo=" + Arabic.echoesInstruction(answer),
-                )
-                status = "قياس " + edge + ": " + spent + " مللي ثانية"
-            }
-            file.delete()
-            status = "انتهى القياس. افتح السجل لتراه."
-            Trace.event(context, "measure: done backend=" + Local.backendUsed)
-            Trace.flushNow(context)
-        }
-    }
-
     /** The one place that says what is on the phone and what is missing, and offers the action. */
     @Composable
     private fun DownloadsScreen(context: android.content.Context) {
@@ -553,45 +505,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Text(
-                text = NeuralTts.state(context),
-                color = Color.White,
-                fontSize = 18.sp,
-            )
-            Button(
-                onClick = {
-                    if (busy.isNotEmpty()) {
-                        status = "هناك تنزيل جارٍ الآن"
-                    } else {
-                        busy = "tts"
-                        downloadLabel = "الصوت العصبي"
-                        downloadProgress = 0f
-                        status = "أنزّل الصوت العصبي، أربعة وستون ميغا"
-                        lifecycleScope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                NeuralTts.ensure(context) { written, total ->
-                                    downloadProgress = if (total > 0) written.toFloat() / total else 0f
-                                }
-                            }
-                            busy = ""
-                            downloadProgress = -1f
-                            Trace.event(context, "tts: download ok=" + ok)
-                            status = if (ok) "الصوت العصبي جاهز" else "تعذّر تنزيل الصوت العصبي. أعد المحاولة، وسيكمل من حيث توقف."
-                            refresh++
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(64.dp),
-            ) { Text(if (NeuralTts.ready(context)) "الصوت العصبي جاهز" else "نزّل الصوت العصبي، 64 ميغا", fontSize = 18.sp) }
-            if (busy == "tts") {
-                Button(
-                    onClick = {
-                        NeuralTts.cancelDownload()
-                        status = "أوقفت تنزيل الصوت"
-                    },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text("أوقف التنزيل", fontSize = 18.sp) }
-            }
-            Text(
                 text = Translation.state(context),
                 color = Color.White,
                 fontSize = 20.sp,
@@ -618,67 +531,6 @@ class MainActivity : ComponentActivity() {
         val voices = remember(refresh, current) { current?.let { Speak.voices(context, it) } ?: emptyList() }
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("الصوت", color = Color.White, fontSize = 26.sp)
-            Text(
-                text = "الصوت الحالي: " + if (NeuralTts.choice(context) == "neural") "عصبي عربي" else "صوت الجهاز",
-                color = Color.White,
-                fontSize = 18.sp,
-            )
-            Button(
-                onClick = {
-                    Trace.event(context, "press: tts neural")
-                    NeuralTts.setChoice(context, "neural")
-                    refresh++
-                    status = if (NeuralTts.ready(context)) "الصوت العصبي العربي، بلا إنترنت."
-                    else "الصوت العصبي يحتاج تنزيلاً، أربعة وستون ميغا. افتح التنزيلات."
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("صوت عصبي عربي" + if (NeuralTts.choice(context) == "neural") " — مختار" else "", fontSize = 18.sp) }
-            Button(
-                onClick = {
-                    Trace.event(context, "press: tts android")
-                    NeuralTts.setChoice(context, "android")
-                    refresh++
-                    status = "صوت الجهاز."
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("صوت الجهاز" + if (NeuralTts.choice(context) == "android") " — مختار" else "", fontSize = 18.sp) }
-            Text(
-                text = "السرعة: " + NeuralTts.speed(context),
-                color = Color.White,
-                fontSize = 18.sp,
-            )
-            Button(
-                onClick = {
-                    val next = (NeuralTts.speed(context) - NeuralTts.STEP).coerceAtLeast(NeuralTts.MIN_SPEED)
-                    NeuralTts.setSpeed(context, next)
-                    refresh++
-                    status = "السرعة الآن " + next
-                    lifecycleScope.launch {
-                        if (NeuralTts.ready(context) && NeuralTts.choice(context) == "neural") {
-                            NeuralTts.speak(context, "هذه سرعة النطق الجديدة.")
-                        } else {
-                            Speak.say(context, "هذه سرعة النطق الجديدة.")
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("أبطأ", fontSize = 18.sp) }
-            Button(
-                onClick = {
-                    val next = (NeuralTts.speed(context) + NeuralTts.STEP).coerceAtMost(NeuralTts.MAX_SPEED)
-                    NeuralTts.setSpeed(context, next)
-                    refresh++
-                    status = "السرعة الآن " + next
-                    lifecycleScope.launch {
-                        if (NeuralTts.ready(context) && NeuralTts.choice(context) == "neural") {
-                            NeuralTts.speak(context, "هذه سرعة النطق الجديدة.")
-                        } else {
-                            Speak.say(context, "هذه سرعة النطق الجديدة.")
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("أسرع", fontSize = 18.sp) }
             Text(
                 text = "المحرّك الحالي: " + (engines.firstOrNull { it.first == current }?.second ?: "الافتراضي"),
                 color = Color.White,
@@ -716,11 +568,8 @@ class MainActivity : ComponentActivity() {
                     refresh++
                     status = if (next == "media") "مسار الصوت: الوسائط. تتحكم به أزرار الصوت."
                     else "مسار الصوت: إمكانية الوصول. يتبع قارئ الشاشة."
-                    lifecycleScope.launch {
-                        val line = if (next == "media") "مسار الوسائط." else "مسار إمكانية الوصول."
-                        if (NeuralTts.ready(context) && NeuralTts.choice(context) == "neural") NeuralTts.speak(context, line)
-                        else Speak.say(context, line)
-                    }
+                    val line = if (next == "media") "مسار الوسائط." else "مسار إمكانية الوصول."
+                    Speak.say(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) {
@@ -736,19 +585,6 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("جرّب الصوت", fontSize = 18.sp) }
-            Button(
-                onClick = {
-                    Trace.event(context, "press: neural-test")
-                    status = if (!NeuralTts.ready(context)) "الصوت العصبي يحتاج تنزيلاً أولاً"
-                    else "أجرّب الصوت العصبي"
-                    lifecycleScope.launch {
-                        if (!NeuralTts.ready(context)) return@launch
-                        val ms = NeuralTts.speak(context, "أمامك باب خشبي مفتوح، وعلى يمينك طاولة صغيرة وعليها كوب زجاجي.")
-                        status = if (ms >= 0) "توليد الصوت العصبي: " + ms + " مللي ثانية" else "تعذّر التوليد"
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("جرّب الصوت العصبي", fontSize = 18.sp) }
             Button(
                 onClick = {
                     val next = (Speak.rate(context) - 0.1f).coerceAtLeast(0.5f)
@@ -1169,19 +1005,18 @@ class MainActivity : ComponentActivity() {
 
     /** Speaks the description with the neural voice when it is ready, and never with silence. */
     private suspend fun sayDescription(context: android.content.Context, text: String) {
-        val wanted = NeuralTts.choice(context) == "neural"
-        if (wanted && NeuralTts.ready(context)) {
-            val generated = NeuralTts.speak(context, text)
-            if (generated >= 0) {
-                ttsUsed = "neural"
-                return
-            }
-            Trace.event(context, "tts: neural failed, android voice instead")
-        } else if (wanted) {
-            Trace.event(context, "tts: neural not downloaded, android voice")
-        }
         ttsUsed = "android"
         Speak.sayTimed(context, text) { ms -> Trace.mark(context, "speak: ms=" + ms + " chars=" + text.length) }
+    }
+
+    /** Removes the on-device voice files of 2.6.2-2.6.4: the app speaks with the phone's voice now. */
+    private fun purgeNeuralVoice(context: android.content.Context) {
+        val dir = File(context.filesDir, "tts")
+        if (!dir.exists()) return
+        var freed = 0L
+        dir.listFiles()?.forEach { file -> freed += file.length(); file.deleteRecursively() }
+        dir.delete()
+        Trace.event(context, "tts: removed stored voice, freed=" + freed / (1024 * 1024) + " MiB")
     }
 
     /** One trace field, flat and short: the raw sentence and the final one, 120 chars each. */
@@ -1196,7 +1031,7 @@ class MainActivity : ComponentActivity() {
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge +
                 " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
-                " tts=" + ttsUsed + " speed=" + NeuralTts.speed(this) + " gain=" + "%.2f".format(NeuralTts.lastGain) +
+                " tts=" + ttsUsed +
                 " stream=" + Speak.stream(this) +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
