@@ -2,7 +2,7 @@
   "versionCode": 154,
   "versionName": "2.6.6",
   "url": "https://github.com/hasan-bl/nawal/releases/download/v2.6.6/Nawal-2.6.6.apk",
-  "size": 55166038,
-  "sha256": "ebfb89cd865b21487e0490b4787de470aee4a1538fd55ef44ce0dc09ff632fbb",
-  "notes": "إصلاح الصمت: لا ربط بمحرك غير موجود، واحتياطي تلقائي إن لم يبدأ الكلام."
+  "size": 55163758,
+  "sha256": "5a86426aa27fc6d43dc700728312f85088cbd7d980bcfdbcfe53742c725241c9",
+  "notes": "مسار الصوت افتراضياً إمكانية الوصول، تحذير عند انخفاض الصوت، احتياطي إن لم يبدأ الكلام."
 }
