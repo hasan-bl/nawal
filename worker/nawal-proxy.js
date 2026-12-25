@@ -1218,7 +1218,6 @@ async function serveVoiceVersion(env) {
   const sha256 = String(asset.digest || "").replace(/^sha256:/i, "").toLowerCase();
   return json({
     version: asset.version,
-    versionCode: Number(String(asset.version).split(".").pop() || 0) || null,
     size: Number(asset.size || 0),
     sha256: /^[0-9a-f]{64}$/.test(sha256) ? sha256 : null,
     url: "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/voice/latest.apk",
