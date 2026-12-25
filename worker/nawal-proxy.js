@@ -578,10 +578,12 @@ async function serveReport(request, env) {
   }
   const clip = (value, max) => String(value == null ? "" : value).slice(0, max);
   const day = damascusDay(new Date());
+  const path = clip(body.path, 16);
   const kind = clip(body.kind, 32);
-  // Trace mode posts one row per step, so a single session is dozens of rows. Trace rows get
-  // their own generous counter; everything else keeps the tight error budget.
-  const isTrace = kind === "trace";
+  // The app posts a trace row per step as path "trace" with kind "step"; older builds used
+  // kind "trace". Any trace-shaped row gets the generous counter, judged on either field, so
+  // the 20-a-day error budget can never swallow trace traffic.
+  const isTrace = path === "trace" || kind === "trace" || kind === "step";
   const allowed = await bumpCounter(
     env,
     day,
@@ -597,7 +599,7 @@ async function serveReport(request, env) {
     device.deviceId,
     clip(body.appVersion, 24),
     clip(body.model, 32),
-    clip(body.path, 16),
+    path,
     kind,
     clip(body.message, 500),
     clip(body.rawExcerpt, 160),
