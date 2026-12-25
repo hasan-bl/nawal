@@ -304,7 +304,9 @@ object Speak {
 
     fun engine(context: Context): String? = prefs(context).getString(KEY_ENGINE, null)
     fun voice(context: Context): String? = prefs(context).getString(KEY_VOICE, null)
-    fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.0f)
+    /** 1.4 by default: he heard 1.0 as too slow and asked for faster, and 1.4 is the setting he
+     *  confirmed. The buttons move it in 0.1 steps between 1.0 and 2.0. */
+    fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.4f).coerceIn(1.0f, 2.0f)
 
     /**
      * Which stream the description is spoken on.
@@ -364,7 +366,7 @@ object Speak {
     }
 
     fun setRate(context: Context, value: Float) {
-        val clamped = value.coerceIn(0.5f, 2.0f)
+        val clamped = value.coerceIn(1.0f, 2.0f)
         prefs(context).edit().putFloat(KEY_RATE, clamped).apply()
         runCatching { tts?.setSpeechRate(clamped) }
     }
@@ -560,7 +562,7 @@ object Speak {
             Trace.mark(
                 context,
                 "speak: try engine=" + (boundEngine ?: "default") + " chars=" + text.length +
-                    " volume=" + level + " path=" + stream(context),
+                    " volume=" + level + " path=" + stream(context) + " rate=" + rate(context),
             )
             val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
             if (result != TextToSpeech.SUCCESS) {

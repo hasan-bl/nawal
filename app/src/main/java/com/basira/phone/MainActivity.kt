@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -56,6 +57,37 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * Which text a screen reader is allowed to see.
+ *
+ * The rule is one line: the app's own words (status, description, log, progress) are invisible to
+ * the screen reader, and only the buttons and the name field are readable. Jieshuo was reading
+ * «يلتقط» out of the status line while the description was being spoken, because a changed Text is
+ * a changed window content and the screen reader follows it. Every such Text is silenced with
+ * clearAndSetSemantics, and there is no live region anywhere in the app.
+ *
+ * The list below is a code audit, not a runtime measurement: it is what the trace line counts.
+ */
+object A11y {
+    val silenced = listOf(
+        "main.status", "main.spoken",
+        "update.title", "update.status",
+        "downloads.title", "downloads.status", "downloads.bar", "downloads.percent",
+        "voice.title", "voice.status", "voice.heading",
+        "log.title", "log.status", "log.translation",
+        "people.status", "people.hint", "people.empty",
+    )
+    const val LIVE_REGIONS = 0
+
+    fun report(context: android.content.Context) {
+        Trace.event(
+            context,
+            "a11y: silent=" + silenced.size + " live-regions=" + LIVE_REGIONS +
+                " readable=buttons+name-field only",
+        )
+    }
+}
 
 /**
  * The whole app: one screen, two big buttons, a continuous mode, a log, and the experimental
@@ -113,6 +145,9 @@ class MainActivity : ComponentActivity() {
     private val visionThread = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "basira-vision") }
     private val vision = visionThread.asCoroutineDispatcher()
 
+    /** A line the app shows or speaks for itself: out of the accessibility tree, entirely. */
+    private fun Modifier.silent(): Modifier = clearAndSetSemantics { }
+
     private var pendingDescribe = false
     private var pendingLoop = false
 
@@ -137,6 +172,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Trace.mark(this, "onCreate")
+        A11y.report(this)
         Speak.start(this)
         setContent {
             MaterialTheme {
@@ -159,7 +195,7 @@ class MainActivity : ComponentActivity() {
             recognitionOn = Recognition.enabled(context)
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getInt("interval", 6)
-                .coerceAtLeast(6)
+                .coerceIn(4, 60)
         }
         // Back is a step, not an exit: it leaves a subscreen, stops the loop, and only then
         // leaves the app.
@@ -193,11 +229,11 @@ class MainActivity : ComponentActivity() {
                 factory = { ctx -> PreviewView(ctx).also { previewView = it } },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
-            Text(text = status, color = Color.White, fontSize = 20.sp)
+            Text(text = status, color = Color.White, fontSize = 20.sp, modifier = Modifier.silent())
             // No live region anywhere in this app. The description is spoken by our own TTS and
             // nothing else is announced by itself: his screen reader reads a line only when he
-            // swipes to it.
-            Text(text = spoken, color = Color.White, fontSize = 20.sp)
+            // swipes to it, and these two lines are not in its tree at all.
+            Text(text = spoken, color = Color.White, fontSize = 20.sp, modifier = Modifier.silent())
             Button(
                 onClick = {
                     Trace.event(context, "press: describe")
@@ -241,9 +277,15 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
-                    // 2, 3, 5, 10 seconds: the label always carries the rate in pictures a minute.
-                    // A frame is about 5.6 s, so 6 is the honest floor; anything faster is a lie.
-                    val next = when (intervalSec) { 6 -> 10; 10 -> 15; else -> 6 }
+                    // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the
+                    // loop will drop ticks rather than queue them; that is his choice to make.
+                    val next = when (intervalSec) {
+                        4 -> 5
+                        5 -> 6
+                        6 -> 10
+                        10 -> 15
+                        else -> 4
+                    }
                     intervalSec = next
                     context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                         .edit().putInt("interval", next).apply()
@@ -388,15 +430,13 @@ class MainActivity : ComponentActivity() {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
+                // A progress bar that announces itself talks over the description: silenced.
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(18.dp)
-                    .semantics {
-                        contentDescription = label + "، " + percent + " بالمئة"
-                        stateDescription = percent.toString() + " بالمئة"
-                    },
+                    .silent(),
             )
-            Text(text = percent.toString() + "%", color = Color.White, fontSize = 18.sp)
+            Text(text = percent.toString() + "%", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
         }
     }
 
@@ -482,8 +522,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun UpdateScreen(context: android.content.Context) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("التحديث", color = Color.White, fontSize = 26.sp)
-            Text(text = status, color = Color.White, fontSize = 18.sp)
+            Text("التحديث", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
+            Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
             val info = updateInfo
             if (info != null && info.versionCode > installedVersionCode(context)) {
@@ -513,8 +553,8 @@ class MainActivity : ComponentActivity() {
         var refresh by remember { mutableStateOf(0) }
         val translatorReady = Translation.isReady(context)
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("التنزيلات", color = Color.White, fontSize = 26.sp)
-            Text(text = status, color = Color.White, fontSize = 18.sp)
+            Text("التنزيلات", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
+            Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             if (downloadProgress >= 0f) DownloadProgress(downloadLabel, downloadProgress)
             Local.MODELS.forEach { model ->
                 val ready = Local.ready(context, model)
@@ -579,11 +619,12 @@ class MainActivity : ComponentActivity() {
         val current = Speak.engine(context)
         val voices = remember(refresh, current) { current?.let { Speak.voices(context, it) } ?: emptyList() }
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("الصوت", color = Color.White, fontSize = 26.sp)
+            Text("الصوت", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(
                 text = "المحرّك الحالي: " + (engines.firstOrNull { it.first == current }?.second ?: "الافتراضي"),
                 color = Color.White,
                 fontSize = 18.sp,
+                modifier = Modifier.silent(),
             )
             engines.take(6).forEach { (pkg, label) ->
                 Button(
@@ -598,7 +639,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text(label + if (pkg == current) " — مختار" else "", fontSize = 17.sp) }
             }
-            Text(text = "أصوات عربية في هذا المحرّك:", color = Color.White, fontSize = 18.sp)
+            Text(text = "أصوات عربية في هذا المحرّك:", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             voices.filter { it.locale.language == "ar" }.take(6).forEach { voice ->
                 Button(
                     onClick = {
@@ -636,10 +677,12 @@ class MainActivity : ComponentActivity() {
             ) { Text("جرّب الصوت", fontSize = 18.sp) }
             Button(
                 onClick = {
-                    val next = (Speak.rate(context) - 0.1f).coerceAtLeast(0.5f)
+                    val next = (Speak.rate(context) - 0.1f).coerceAtLeast(1.0f)
                     Speak.setRate(context, next)
                     Trace.event(context, "press: rate " + next)
-                    status = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
+                    val line = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
+                    status = line
+                    Speak.say(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("أبطأ — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
@@ -648,7 +691,9 @@ class MainActivity : ComponentActivity() {
                     val next = (Speak.rate(context) + 0.1f).coerceAtMost(2.0f)
                     Speak.setRate(context, next)
                     Trace.event(context, "press: rate " + next)
-                    status = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
+                    val line = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
+                    status = line
+                    Speak.say(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("أسرع", fontSize = 17.sp) }
@@ -665,9 +710,9 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LogScreen(context: android.content.Context) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("السجل", color = Color.White, fontSize = 26.sp)
-            Text(text = status, color = Color.White, fontSize = 16.sp)
-            Text(text = Translation.state(context), color = Color.White, fontSize = 16.sp)
+            Text("السجل", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
+            Text(text = status, color = Color.White, fontSize = 16.sp, modifier = Modifier.silent())
+            Text(text = Translation.state(context), color = Color.White, fontSize = 16.sp, modifier = Modifier.silent())
             Button(
                 onClick = {
                     Trace.event(context, "press: log-refresh")
@@ -1100,7 +1145,7 @@ class MainActivity : ComponentActivity() {
                 " edge=" + frameEdge +
                 " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
                 " tts=" + ttsUsed +
-                " stream=" + Speak.stream(this) +
+                " stream=" + Speak.stream(this) + " interval=" + intervalSec + " rate=" + Speak.rate(this) +
                 " volume=" + Speak.volume(this) +
                 " recognition=" + (if (Recognition.enabled(this)) "on" else "off") +
                 " faces=" + frameFaces + " sidecar=" + frameSidecarMs + "ms" +
@@ -1143,7 +1188,11 @@ class MainActivity : ComponentActivity() {
                 val budget = intervalSec * 1000L
                 Trace.mark(this@MainActivity, "loop: frame ms=" + spent + " budget=" + budget + " chars=" + text.length)
                 if (spent > budget) {
-                    Trace.event(this@MainActivity, "loop: tick skipped, frame took " + spent + "ms")
+                    Trace.event(
+                        this@MainActivity,
+                        "loop: tick skipped, frame took " + spent + "ms interval=" + intervalSec +
+                            "s budget=" + budget + "ms, no frame queued",
+                    )
                     // A frame that cannot finish inside the interval is dropped, never queued: a
                     // description of a scene that has gone is worse than no description.
                     skipped++
@@ -1303,11 +1352,12 @@ class MainActivity : ComponentActivity() {
         var typed by remember { mutableStateOf("") }
         val people = remember(peopleVersion) { Recognition.people(context) }
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(text = status, color = Color.White, fontSize = 18.sp)
+            Text(text = status, color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             Text(
                 text = "اكتب اسم الشخص في الحقل، بإملاء جيشو، ثم اضغط سجّل. ثلاث صور تكفي، ووجه واحد في كل صورة.",
                 color = Color.White,
                 fontSize = 18.sp,
+                modifier = Modifier.silent(),
             )
             OutlinedTextField(
                 value = typed,
@@ -1324,7 +1374,7 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("سجّل هذا الشخص", fontSize = 20.sp) }
             if (people.isEmpty()) {
-                Text(text = "لا أحد مسجَّل بعد.", color = Color.White, fontSize = 18.sp)
+                Text(text = "لا أحد مسجَّل بعد.", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             } else {
                 for (person in people) {
                     Button(

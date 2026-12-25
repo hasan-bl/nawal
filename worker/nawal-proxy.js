@@ -91,6 +91,9 @@ export default {
     if (url.pathname === "/nawal/report") {
       return serveReport(request, env);
     }
+    if (url.pathname === "/nawal/describe") {
+      return serveDescribe(request, env);
+    }
     if (request.method !== "POST") {
       return json({ error: "method" }, 405);
     }
@@ -422,6 +425,13 @@ const CONFIG = {
   ttsPerDay: 300,
   ttsGlobalPerDay: 400,
   ttsPerMinute: 6,
+  // The cloud description route ("على النت"): one small frame in, one short Arabic line out.
+  // Counted on its own keys, so it can never eat the local-description or report counters.
+  describePerDay: 500,
+  describePerMinute: 15,
+  describeMaxBytes: 1_500_000,
+  describeMs: 15_000,
+  describeModelMs: 8_000,
 };
 
 function cfg(env, key) {
@@ -646,6 +656,255 @@ async function serveReports(request, env) {
       "FROM reports ORDER BY created_at DESC LIMIT ?",
   ).bind(limit).all();
   return json({ count: rows.results.length, reports: rows.results }, 200);
+}
+
+// ---------------------------------------------------------------- cloud description ("على النت")
+
+// One frame in, one short line out. The length is pinned because the phone speaks it aloud:
+// a sentence that runs on is worse than a shorter one that lands.
+const DESCRIBE_PROMPT =
+  "صف ما في هذه الصورة بالعربية الفصحى في جملة واحدة قصيرة، طولها بين ثلاثين وستين حرفاً، " +
+  "لشخص كفيف يسمعها على هاتفه. اذكر ما هو موجود وأين هو: على يمينك، على يسارك، أمامك، قريب، بعيد. " +
+  "صف ما في الصورة فقط. لا تذكر صوتاً ولا رائحة ولا ملمساً ولا حرارة ولا وزناً، ولا تخمّن. " +
+  "بلا مقدمة ولا تحية ولا سؤال ولا خاتمة ولا نقاط.";
+
+function describeBad(text) {
+  return json({ error: "image", text }, 400, { "cache-control": "no-store" });
+}
+
+function describeTooMany(text, retryAfter, remaining, limit) {
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-quota-remaining": String(Math.max(0, remaining)),
+    "x-quota-limit": String(limit),
+  };
+  if (retryAfter) headers["retry-after"] = String(Math.max(1, Math.floor(retryAfter)));
+  return new Response(
+    JSON.stringify({ error: "quota", text, retryAfterSeconds: retryAfter ? Math.floor(retryAfter) : null, remaining: Math.max(0, remaining) }),
+    { status: 429, headers },
+  );
+}
+
+/**
+ * The line the phone speaks. The device's own descriptions are one clean sentence, so a cloud one
+ * must look the same: past 80 characters it is cut at the first sentence end (never mid-word), and
+ * trailing or doubled punctuation is cleaned off.
+ */
+function tidySentence(text) {
+  let s = String(text || "").replace(/\s+/g, " ").replace(/\s+([،,.!?؟:;؛])/g, "$1").replace(/([،,.!?؟:;؛])\1+/g, "$1").trim();
+  if (s.length > 80) {
+    const stop = s.search(/[.!?؟\n]/);
+    let cut = stop > 10 ? s.slice(0, stop + 1) : s.slice(0, 80);
+    if (stop <= 10) {
+      const space = cut.lastIndexOf(" ");
+      if (space > 20) cut = cut.slice(0, space);
+      // A cut can strand a preposition ("... طويل جدا على"): drop it, the word before it stands.
+      cut = cut.replace(/\s(على|في|من|إلى|الى|مع|عن|أو|او|ثم|و|ب|ل|ك)$/, "");
+    }
+    s = cut;
+  }
+  // A final full stop or question mark belongs there; a stranded comma or dash does not.
+  const cleaned = s.replace(/[\s،;؛:\-–—]+$/g, "").trim();
+  return cleaned || String(text || "").slice(0, 80).trim();
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function base64ToBytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** The frame, from either JSON {image: base64} or multipart with an "image" file part. */
+async function readDescribeImage(request, env) {
+  const max = cfg(env, "describeMaxBytes");
+  const tooBig = () => describeBad(`الصورة كبيرة. أقصى حجم ${Math.round(max / 1024)} كيلوبايت.`);
+  const type = String(request.headers.get("content-type") || "").toLowerCase();
+  let bytes = null;
+
+  if (type.indexOf("multipart/form-data") === 0) {
+    let form = null;
+    try {
+      form = await request.formData();
+    } catch (error) {
+      form = null;
+    }
+    const part = form ? form.get("image") || form.get("file") : null;
+    if (!part || typeof part === "string") return { ok: false, response: describeBad("لم تصل صورة.") };
+    if (Number(part.size || 0) > max) return { ok: false, response: tooBig() };
+    bytes = new Uint8Array(await part.arrayBuffer());
+  } else {
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (error) {
+      body = null;
+    }
+    const raw = body && typeof body.image === "string" ? body.image.replace(/^data:[^,]*,/, "").replace(/\s+/g, "") : "";
+    if (!raw) return { ok: false, response: describeBad("لم تصل صورة.") };
+    if (raw.length > Math.ceil(max * 1.4)) return { ok: false, response: tooBig() };
+    try {
+      bytes = base64ToBytes(raw);
+    } catch (error) {
+      return { ok: false, response: describeBad("الصورة غير صالحة.") };
+    }
+  }
+
+  if (!bytes || bytes.length > max) return { ok: false, response: tooBig() };
+  if (bytes.length < 512) return { ok: false, response: describeBad("الصورة غير صالحة.") };
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  if (!jpeg && !png) return { ok: false, response: describeBad("الصورة يجب أن تكون JPEG أو PNG.") };
+  return { ok: true, image: bytesToBase64(bytes), mime: jpeg ? "image/jpeg" : "image/png" };
+}
+
+async function counterValue(env, day, key) {
+  const row = await env.DB.prepare("SELECT count FROM reg_daily WHERE day = ? AND key = ?").bind(day, key).first();
+  return row ? Number(row.count) || 0 : 0;
+}
+
+/**
+ * POST /nawal/describe — one frame in, one short Arabic line out.
+ * A device token is the only way in: this route never accepts the shared x-app-key, because the
+ * phone must be identifiable for the 500-a-day counter to mean anything.
+ */
+async function serveDescribe(request, env) {
+  if (!env.DB) return json({ error: "unavailable", text: "الخدمة غير مهيأة بعد. جرّب بعد قليل." }, 503);
+  const device = await deviceFromToken(env, bearerToken(request));
+  if (!device) return unauthorizedDevice("الجهاز غير مسجّل. أعد تشغيل التطبيق أو حدّثه.");
+
+  const frame = await readDescribeImage(request, env);
+  if (!frame.ok) return frame.response;
+
+  const now = new Date();
+  const day = damascusDay(now);
+  const limit = cfg(env, "describePerDay");
+
+  // Per minute, on its own key.
+  const rateKey = "cloud:" + device.deviceId;
+  const bucket = minuteBucket(now);
+  await env.DB.prepare(
+    "INSERT INTO rate_minute (bucket, device_id, count) VALUES (?, ?, 0) ON CONFLICT(bucket, device_id) DO NOTHING",
+  ).bind(bucket, rateKey).run();
+  const rate = await env.DB.prepare(
+    "UPDATE rate_minute SET count = count + 1 WHERE bucket = ? AND device_id = ? RETURNING count",
+  ).bind(bucket, rateKey).first();
+  const usedBefore = await counterValue(env, day, rateKey);
+  if (rate && Number(rate.count) > cfg(env, "describePerMinute")) {
+    return describeTooMany("طلبات كثيرة بسرعة. استنى دقيقة وجرّب.", 60, limit - usedBefore, limit);
+  }
+
+  // The project's own daily budget is physical and shared with every other Gemini route: it is
+  // checked here so the cloud route can never spend what the local one needs.
+  const global = await env.DB.prepare(
+    "INSERT INTO global_daily (day, requests, tokens_in, tokens_out) VALUES (?, 1, 0, 0) " +
+      "ON CONFLICT(day) DO UPDATE SET requests = requests + 1 " +
+      "WHERE requests < ? AND (tokens_in + tokens_out) < ?",
+  ).bind(day, cfg(env, "globalRequests"), cfg(env, "globalTokens")).run();
+  if (!global.meta || global.meta.changes === 0) {
+    const wait = secondsToMidnight(now);
+    return describeTooMany(`وصلت الخدمة حدّها اليومي. بترجع بعد ${arabicWait(wait)}.`, wait, 0, limit);
+  }
+
+  // Per device, on a key of its own, apart from every other counter in the database.
+  const allowed = await bumpCounter(env, day, rateKey, limit);
+  const used = allowed ? usedBefore + 1 : limit;
+  const remaining = Math.max(0, limit - used);
+  if (!allowed) {
+    const wait = secondsToMidnight(now);
+    return describeTooMany(`خلصت حصتك اليومية من الوصف على النت (${limit} صورة). بتتجدد بعد ${arabicWait(wait)}.`, wait, 0, limit);
+  }
+
+  const started = Date.now();
+  const payload = JSON.stringify({
+    contents: [{
+      parts: [
+        { text: DESCRIBE_PROMPT },
+        { inline_data: { mime_type: frame.mime, data: frame.image } },
+      ],
+    }],
+    generationConfig: { temperature: 0, maxOutputTokens: 96 },
+  });
+
+  const keys = apiKeys(env);
+  if (!keys.length) return json({ error: "unconfigured", text: "الخدمة غير مهيأة بعد. جرّب بعد قليل." }, 503, { "cache-control": "no-store" });
+  const ids = [];
+  for (const key of keys) ids.push(await keyId(key));
+  const cooled = await activeCooldowns(env);
+  const left = () => cfg(env, "describeMs") - (Date.now() - started);
+  let last = "no attempt";
+
+  for (const model of MODELS) {
+    let usable = false;
+    for (let k = 0; k < keys.length; k += 1) {
+      if (!cooled.has(ids[k] + "|" + model)) {
+        usable = true;
+        break;
+      }
+    }
+    if (!usable) continue;
+    for (const version of API_VERSIONS) {
+      if (left() < 1_200) break;
+      for (let k = 0; k < keys.length; k += 1) {
+        if (left() < 1_200) break;
+        if (cooled.has(ids[k] + "|" + model)) continue;
+        const budget = Math.min(cfg(env, "describeModelMs"), left());
+        const attempt = await callGemini(env, version, keys[k], model, payload, budget);
+        if (attempt.ok) {
+          await recordModelOk(env, model);
+          try {
+            const usage = attempt.usage || {};
+            const tin = Number(usage.promptTokenCount || 0);
+            const tout = Number(usage.candidatesTokenCount || 0);
+            if (tin || tout) {
+              await env.DB.prepare(
+                "UPDATE global_daily SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ? WHERE day = ?",
+              ).bind(tin, tout, day).run();
+            }
+          } catch (error) {
+            // accounting must never fail the answer the user is waiting for
+          }
+          return json(
+            { text: tidySentence(attempt.text), model, remaining },
+            200,
+            {
+              "cache-control": "no-store",
+              "x-quota-remaining": String(remaining),
+              "x-quota-limit": String(limit),
+              "x-describe-ms": String(Date.now() - started),
+            },
+          );
+        }
+        last = attempt.detail || String(attempt.status);
+        if (attempt.status === 400) break;
+        if (attempt.status === 401 || attempt.status === 403) {
+          cooled.add(ids[k] + "|" + model);
+          await coolDown(env, ids[k], model, new Date(Date.now() + 3_600_000).toISOString(), "key rejected " + attempt.status);
+          continue;
+        }
+        if (attempt.status === 429) {
+          cooled.add(ids[k] + "|" + model);
+          await coolDown(env, ids[k], model, coolUntil(attempt.detail), "quota " + attempt.status);
+          await recordModelLimit(env, model, attempt.detail);
+          continue;
+        }
+        if (attempt.status === 404) break;
+      }
+    }
+  }
+
+  return json(
+    { error: "upstream", text: "تعذّر الوصف الآن. جرّب بعد قليل، أو استخدم الوصف على الجهاز.", detail: last, remaining },
+    502,
+    { "cache-control": "no-store", "x-quota-remaining": String(remaining), "x-quota-limit": String(limit) },
+  );
 }
 
 async function serveQuota(request, env) {
