@@ -28,6 +28,9 @@ const API_VERSIONS = ["v1beta", "v1"];
 // models answer 404 on v1.
 const TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
 const TTS_API_VERSION = "v1beta";
+// Switched off on 2026-12-25 at the owner's request: the app stays on the on-device description.
+// The whole speech path below is kept, unused, so it can be turned back on by flipping this flag.
+const TTS_ENABLED = false;
 const TTS_MAX_CHARS = 600;
 const TTS_VOICE = "Kore";
 const TTS_MS = 20_000;
@@ -93,6 +96,8 @@ export default {
     }
 
     if (url.pathname === "/nawal/tts") {
+      // Closed on purpose: answering here keeps the path from falling into the image route.
+      if (!TTS_ENABLED) return json({ error: "disabled" }, 404);
       return serveTts(request, env);
     }
 
@@ -775,6 +780,7 @@ async function redeemCode(request, env) {
  * never eats the description quota and the other way round.
  */
 async function serveTts(request, env) {
+  if (!TTS_ENABLED) return json({ error: "disabled" }, 404);
   if (!env.DB) return json({ error: "unavailable" }, 503);
   const gate = await authorizeRequest(request, env);
   if (!gate.ok) return gate.response;
@@ -845,7 +851,7 @@ async function serveTts(request, env) {
             "x-tts-voice": voice,
             "x-tts-ms": String(ms),
             "x-tts-chars": String(text.length),
-            "x-tts-usage": JSON.stringify(attempt.usage || {}).slice(0, 200),
+            "x-tts-usage": String(attempt.usage || "").slice(0, 200),
           },
         });
       }
@@ -880,7 +886,7 @@ async function serveTts(request, env) {
               "x-tts-voice": voice,
               "x-tts-ms": String(ms),
               "x-tts-chars": String(text.length),
-              "x-tts-usage": JSON.stringify(again.usage || {}).slice(0, 200),
+              "x-tts-usage": String(again.usage || "").slice(0, 200),
             },
           });
         }
