@@ -193,35 +193,50 @@ object Vision {
             }
             buffer.rewind()
         }
-        // Two outputs, in either order: the boxes (896 x 16) and the scores (896 x 1).
+        // Every output gets a buffer of its own real shape, read from the interpreter: the boxes
+        // are [1,896,16] and the scores are [1,896,1], and a buffer of the wrong shape makes TFLite
+        // throw "Cannot copy from a TensorFlowLite tensor". The shape decides which is which, never
+        // the order the model happens to list them in.
         var boxes: Array<Array<FloatArray>>? = null
-        var scores: Array<FloatArray>? = null
+        var scores: Array<Array<FloatArray>>? = null
         val outputs = HashMap<Int, Any>()
         for (index in 0 until interpreter.outputTensorCount) {
-            val shape = interpreter.getOutputTensor(index).shape()
-            if (shape.size == 3 && shape[2] >= VALUES_PER_ANCHOR) {
-                boxes = Array(1) { Array(shape[1]) { FloatArray(shape[2]) } }
-                outputs[index] = boxes
-            } else {
-                scores = Array(1) { FloatArray(shape.last()) }
-                outputs[index] = scores
+            val tensor = interpreter.getOutputTensor(index)
+            val shape = tensor.shape()
+            val last = if (shape.isEmpty()) 0 else shape[shape.size - 1]
+            Trace.event(
+                context,
+                "faces: output " + index + " shape=" + shape.joinToString("x") + " type=" + tensor.dataType(),
+            )
+            if (tensor.dataType() != DataType.FLOAT32) {
+                Trace.event(context, "faces: output " + index + " is not float32, cannot read it")
+                return emptyList()
             }
+            if (shape.size != 3) {
+                Trace.event(context, "faces: output " + index + " has rank " + shape.size)
+                return emptyList()
+            }
+            val buffer = Array(shape[0]) { Array(shape[1]) { FloatArray(shape[2]) } }
+            outputs[index] = buffer
+            if (last >= VALUES_PER_ANCHOR) boxes = buffer else if (last == 1) scores = buffer
         }
-        if (boxes == null || scores == null) {
-            Trace.event(context, "faces: unexpected outputs")
+        val boxTensor = boxes
+        val scoreTensor = scores
+        if (boxTensor == null || scoreTensor == null) {
+            Trace.event(context, "faces: outputs are not the two this model should have")
             return emptyList()
         }
         interpreter.runForMultipleInputsOutputs(arrayOf<Any>(buffer), outputs)
-        val box = boxes!![0]
-        val score = scores!![0]
-        var rawMax = 0f
-        for (value in score) if (value > rawMax) rawMax = value
+        val box = boxTensor[0]
+        val score = scoreTensor[0]
+        var rawMax = -1e9f
+        for (row in score) if (row.isNotEmpty() && row[0] > rawMax) rawMax = row[0]
         // A confident logit is far above 1 and a probability never is, so the scale is not a guess.
         val logits = rawMax > 1.5f
         val anchors = anchors()
         val candidates = ArrayList<Detected>()
         for (index in 0 until min(box.size, min(score.size, anchors.size))) {
-            val raw = score[index]
+            val raw = if (score[index].isEmpty()) 0f else score[index][0]
             val probability = if (logits) sigmoid(raw) else raw
             if (probability < DETECT_SCORE) continue
             val values = box[index]
@@ -250,7 +265,9 @@ object Vision {
         }
         Trace.event(
             context,
-            "faces: raw=" + candidates.size + " max=" + rawMax + (if (logits) " logits" else " probabilities"),
+            "faces: raw=" + candidates.size + " max=" + rawMax + " decode=" +
+                (if (logits) "logits" else "probabilities") + " threshold=" + DETECT_SCORE +
+                " kept=" + thin(candidates, NMS_IOU).size,
         )
         return thin(candidates, NMS_IOU)
     }

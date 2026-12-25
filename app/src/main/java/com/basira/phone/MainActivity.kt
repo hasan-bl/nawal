@@ -1486,6 +1486,17 @@ class MainActivity : ComponentActivity() {
                 }
                 vectors.add(frame.faces[0].embedding)
             }
+            if (vectors.size >= 2) {
+                // His own three photos, compared with each other: this is the number that tells us
+                // whether the thresholds fit his face and his phone, without any guessing.
+                val pairs = ArrayList<String>()
+                for (first in vectors.indices) {
+                    for (second in first + 1 until vectors.size) {
+                        pairs.add(first.toString() + "-" + second + "=" + Recognition.cosine(vectors[first], vectors[second]))
+                    }
+                }
+                Trace.event(this, "enroll: same-person cosines " + pairs.joinToString(" "))
+            }
             if (vectors.isEmpty()) {
                 status = "لم أستطع تسجيل " + name + ". أعد المحاولة."
                 return@withLock
