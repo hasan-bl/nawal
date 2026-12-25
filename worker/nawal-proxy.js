@@ -77,6 +77,12 @@ export default {
       if (url.pathname.startsWith("/nawal/models/")) {
         return serveModel(request, env, url);
       }
+      if (url.pathname === "/nawal/voice/version.json") {
+        return serveVoiceVersion(env);
+      }
+      if (url.pathname === "/nawal/voice/latest.apk") {
+        return serveVoiceApk(request, env);
+      }
       if (url.pathname.startsWith("/nawal/")) {
         return serveApk(request, env, url);
       }
@@ -1079,6 +1085,11 @@ async function releaseMetadata(version) {
  * streams it back at a stable path, passing Range through and pinning a long cache.
  * Sizes and hashes below are the ones the app verifies on device.
  */
+// The separate voice app ("صوت نوال"): its own APK, its own release, served from the same host so
+// his phone downloads it over the route we know works for him rather than straight from GitHub.
+const VOICE_ASSET_RE = /(voice|sawt|نطق|صوت)/i;
+const VOICE_EXPECTED_SIZE = 9613743;
+
 const MODEL_FILES = {
   "encoder.onnx": {
     url: "https://huggingface.co/Xenova/opus-mt-en-ar/resolve/main/onnx/encoder_model_quantized.onnx",
@@ -1137,6 +1148,133 @@ async function serveModel(request, env, url) {
   out.set("content-disposition", "attachment; filename=\"" + name + "\"");
   out.set("cache-control", "public, max-age=2592000");
 
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    headers: out,
+  });
+}
+
+
+/** The newest release asset that belongs to the voice app, cached for five minutes. */
+async function voiceAsset(env) {
+  if (env && env.VOICE_ASSET_URL) {
+    return {
+      url: String(env.VOICE_ASSET_URL),
+      name: "SawtNawal.apk",
+      size: Number(env.VOICE_APK_SIZE || VOICE_EXPECTED_SIZE),
+      tag: String(env.VOICE_VERSION || ""),
+      digest: String(env.VOICE_SHA256 || ""),
+    };
+  }
+  const cache = caches.default;
+  const key = new Request("https://nawal-proxy.internal/voice-asset-v1");
+  const hit = await cache.match(key);
+  if (hit) {
+    try {
+      return await hit.json();
+    } catch (error) {
+      // a broken cache entry must not break the download
+    }
+  }
+  let found = null;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
+      headers: { "user-agent": "nawal-proxy", accept: "application/vnd.github+json" },
+    });
+    if (res.ok) {
+      const releases = await res.json();
+      for (const release of releases) {
+        const tag = String(release.tag_name || "");
+        const title = String(release.name || "");
+        for (const asset of release.assets || []) {
+          const name = String(asset.name || "");
+          if (!/\.apk$/i.test(name)) continue;
+          if (!VOICE_ASSET_RE.test(name) && !VOICE_ASSET_RE.test(tag) && !VOICE_ASSET_RE.test(title)) continue;
+          if (found && Date.parse(found.published) >= Date.parse(release.published_at || 0)) continue;
+          found = {
+            url: asset.browser_download_url,
+            name,
+            size: Number(asset.size || 0),
+            tag,
+            digest: String(asset.digest || ""),
+            published: release.published_at,
+          };
+        }
+      }
+    }
+  } catch (error) {
+    return null;
+  }
+  if (!found) return null;
+  const body = JSON.stringify(found);
+  await cache.put(key, new Response(body, { headers: { "content-type": "application/json", "cache-control": "public, max-age=300" } }));
+  return found;
+}
+
+/** "voice-1.2.0" or "v1.2.0" or "SawtNawal-1.2.0.apk" all give "1.2.0". */
+function voiceVersionOf(asset) {
+  const tag = String((asset && asset.tag) || "").replace(/^voice[-_ ]?/i, "").replace(/^v/i, "");
+  if (VERSION_RE.test(tag)) return tag;
+  const fromName = String((asset && asset.name) || "").match(/([0-9]{1,3}(?:\.[0-9]{1,3}){1,3})/);
+  if (fromName) return fromName[1];
+  return tag || "";
+}
+
+async function serveVoiceVersion(env) {
+  const asset = await voiceAsset(env);
+  if (!asset) return json({ error: "unavailable" }, 404);
+  let sha256 = String(asset.digest || "").replace(/^sha256:/i, "").toLowerCase();
+  let version = voiceVersionOf(asset);
+  let size = Number(asset.size || 0);
+  try {
+    const res = await fetch(`https://raw.githubusercontent.com/${REPO}/main/voice/version.json`, {
+      headers: { "cache-control": "no-cache", "user-agent": "nawal-proxy" },
+    });
+    if (res.ok) {
+      const src = await res.json();
+      if (typeof src.versionName === "string" && VERSION_RE.test(src.versionName.trim())) version = src.versionName.trim();
+      if (Number.isFinite(Number(src.size)) && Number(src.size) > 0) size = Number(src.size);
+      if (/^[0-9a-f]{64}$/i.test(String(src.sha256 || ""))) sha256 = String(src.sha256).toLowerCase();
+    }
+  } catch (error) {
+    // the release asset alone is enough
+  }
+  return json({
+    version,
+    versionCode: Number((asset.tag || "").match(/[0-9]+$/)?.[0] || 0) || null,
+    size,
+    sha256: sha256 || null,
+    url: "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/voice/latest.apk",
+    apk: asset.name,
+  }, 200, { "cache-control": "public, max-age=60" });
+}
+
+async function serveVoiceApk(request, env) {
+  const asset = await voiceAsset(env);
+  if (!asset) return fileError("تطبيق الصوت غير متاح بعد.", 404);
+  const headers = {};
+  const range = request.headers.get("range");
+  if (range) headers["range"] = range;
+  let upstream;
+  try {
+    upstream = await fetch(asset.url, { method: request.method, headers, redirect: "follow" });
+  } catch (error) {
+    return fileError("تعذّر الوصول إلى الملف من المصدر. جرّب بعد قليل.", 502);
+  }
+  if (upstream.status === 404) return fileError("ملف تطبيق الصوت غير موجود.", 404);
+  if (upstream.status !== 200 && upstream.status !== 206) {
+    return fileError("تعذّر جلب ملف الصوت الآن. جرّب بعد قليل.", 502);
+  }
+  const out = new Headers();
+  for (const h of ["content-length", "content-range", "accept-ranges", "etag", "last-modified", "content-type"]) {
+    const value = upstream.headers.get(h);
+    if (value) out.set(h, value);
+  }
+  if (!out.has("content-type")) out.set("content-type", "application/vnd.android.package-archive");
+  if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
+  out.set("content-disposition", `attachment; filename="${asset.name}"`);
+  out.set("cache-control", "public, max-age=60");
+  out.set("x-voice-version", voiceVersionOf(asset) || "");
   return new Response(request.method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
     headers: out,
