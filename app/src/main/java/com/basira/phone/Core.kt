@@ -317,7 +317,7 @@ object Speak {
      * other apps' media; "media" behaves like music and gets ducked or paused by other playback.
      * The accessibility stream is the default because a screen-reader user is the one who gains.
      */
-    fun stream(context: Context): String = prefs(context).getString(KEY_STREAM, "accessibility") ?: "accessibility"
+    fun stream(context: Context): String = prefs(context).getString(KEY_STREAM, "media") ?: "media"
 
     fun setStream(context: Context, value: String) {
         prefs(context).edit().putString(KEY_STREAM, value).apply()

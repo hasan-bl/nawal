@@ -709,29 +709,26 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) { Text(voice.locale.displayName + " — " + voice.name.take(24), fontSize = 16.sp) }
             }
-            Text(
-                text = "المسار الحالي: " + if (Speak.stream(context) == "media") "مسار الوسائط" else "مسار إمكانية الوصول",
-                color = Color.White,
-                fontSize = 18.sp,
-            )
             Button(
                 onClick = {
-                    Trace.event(context, "press: stream accessibility")
-                    Speak.setStream(context, "accessibility")
+                    val next = if (Speak.stream(context) == "media") "accessibility" else "media"
+                    Speak.setStream(context, next)
                     refresh++
-                    status = "مسار إمكانية الوصول. يتبع صوت قارئ الشاشة، ولا يوقفه صوت آخر."
+                    status = if (next == "media") "مسار الصوت: الوسائط. تتحكم به أزرار الصوت."
+                    else "مسار الصوت: إمكانية الوصول. يتبع قارئ الشاشة."
+                    lifecycleScope.launch {
+                        val line = if (next == "media") "مسار الوسائط." else "مسار إمكانية الوصول."
+                        if (NeuralTts.ready(context) && NeuralTts.choice(context) == "neural") NeuralTts.speak(context, line)
+                        else Speak.say(context, line)
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("مسار إمكانية الوصول" + if (Speak.stream(context) == "accessibility") " — مختار" else "", fontSize = 17.sp) }
-            Button(
-                onClick = {
-                    Trace.event(context, "press: stream media")
-                    Speak.setStream(context, "media")
-                    refresh++
-                    status = "مسار الوسائط. يتبعه مفتاح صوت الوسائط، وقد يخفضه أو يوقفه تطبيق آخر."
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("مسار الوسائط" + if (Speak.stream(context) == "media") " — مختار" else "", fontSize = 17.sp) }
+            ) {
+                Text(
+                    "مسار الصوت: " + if (Speak.stream(context) == "media") "الوسائط" else "إمكانية الوصول",
+                    fontSize = 18.sp,
+                )
+            }
             Button(
                 onClick = {
                     Trace.event(context, "press: voice-test")
@@ -1199,7 +1196,8 @@ class MainActivity : ComponentActivity() {
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge +
                 " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
-                " tts=" + ttsUsed + " speed=" + NeuralTts.speed(this) +
+                " tts=" + ttsUsed + " speed=" + NeuralTts.speed(this) + " gain=" + "%.2f".format(NeuralTts.lastGain) +
+                " stream=" + Speak.stream(this) +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
                 "\" arabic=\"" + clip(frameArabic) + "\"",

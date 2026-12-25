@@ -37,6 +37,11 @@ object NeuralTts {
 
     private var tts: OfflineTts? = null
     private var player: AudioTrack? = null
+    /** The last gain applied, so the frame line can show that normalization ran. */
+    @Volatile
+    var lastGain: Float = 1f
+        private set
+    private var lastContext: Context? = null
     private var playerThread: Thread? = null
     private var loadedSpeed = 0f
     private var loaded = false
@@ -177,6 +182,7 @@ object NeuralTts {
      * caller should fall back to the phone's voice.
      */
     suspend fun speak(context: Context, text: String): Long = withContext(Dispatchers.IO) {
+        lastContext = context.applicationContext
         val engine = load(context)
         if (engine == null) return@withContext -1L
         val startedAt = System.currentTimeMillis()
@@ -202,6 +208,7 @@ object NeuralTts {
                 "tts: neural gen=" + generated + "ms chars=" + text.length +
                     " speed=" + speed(context) + " rate=" + rate + " format=pcm16 mono" +
                     " expected=" + audioMs + "ms played=" + result.playedMs + "ms" +
+                    " gain=" + "%.2f".format(lastGain) +
                     " written=" + result.writtenMs + "ms" +
                     " startDelay=" + (startedPlaying - startedAt) + "ms",
             )
@@ -220,8 +227,19 @@ object NeuralTts {
      * good voice into something he cannot understand.
      */
     private fun play(samples: FloatArray, sampleRate: Int): PlayResult {
+        // The model comes out quiet. Lift the peak to about 90% of the range, and never clip.
+        var peak = 0f
+        for (sample in samples) {
+            val value = kotlin.math.abs(sample)
+            if (value > peak) peak = value
+        }
+        val gain = if (peak > 0.001f) (0.9f / peak).coerceAtMost(8f) else 1f
+        lastGain = gain
+        lastContext?.let { ctx ->
+            Trace.mark(ctx, "tts: gain=" + "%.2f".format(gain) + " peak=" + "%.3f".format(peak))
+        }
         val pcm = ShortArray(samples.size) { index ->
-            (samples[index].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+            (samples[index] * gain).coerceIn(-1f, 1f).times(Short.MAX_VALUE).toInt().toShort()
         }
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -232,7 +250,14 @@ object NeuralTts {
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    // The same choice he made for the phone voice: media or accessibility.
+                    .setUsage(
+                        if (lastContext?.let { Speak.stream(it) } == "accessibility") {
+                            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+                        } else {
+                            AudioAttributes.USAGE_MEDIA
+                        },
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
