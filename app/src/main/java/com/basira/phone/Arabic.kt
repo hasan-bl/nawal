@@ -52,20 +52,46 @@ object Arabic {
         'v' to "ف", 'w' to "و", 'x' to "كس", 'y' to "ي", 'z' to "ز",
     )
 
-    /** One English sentence about the scene, or "" when nothing usable is left. */
+    /** Phrases that talk about the picture rather than the scene, cut out of the sentence. */
+    private val PHOTO_PHRASES = listOf(
+        "the image shows", "this image shows", "the photo shows", "this photo shows",
+        "the picture shows", "this picture shows", "in this image", "in the image", "in the photo",
+        "in this photo", "in the picture", "this is an image of", "this is a photo of",
+        "this is a picture of", "a high resolution photo is being captured",
+        "a photo is being taken", "a picture is being taken", "the camera is capturing",
+        "captured at high resolution", "high resolution", "low resolution",
+    )
+
+    /**
+     * One English sentence about the scene, or "" when nothing usable is left.
+     *
+     * A mention of the photograph is cut out of the sentence, not the whole sentence with it: the
+     * small model almost always opens with "The image shows …" and the description that follows is
+     * exactly what he needs to hear.
+     */
     fun cleanEnglish(text: String): String {
         var working = text.trim()
         if (working.isEmpty()) return ""
-        // Drop whole sentences that are about the photograph rather than the scene.
+        var lower = working.lowercase()
+        for (phrase in PHOTO_PHRASES.sortedByDescending { it.length }) {
+            if (lower.contains(phrase)) {
+                working = working.replace(Regex(Regex.escape(phrase), RegexOption.IGNORE_CASE), " ")
+                lower = working.lowercase()
+            }
+        }
+        // A sentence that is only about the photograph, with nothing about the scene, is dropped.
         val sentences = working.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }
-        val kept = sentences.filterNot { sentence ->
-            val lower = sentence.lowercase()
-            PHOTO_WORDS.any { lower.contains(it) }
+        val kept = sentences.filter { sentence ->
+            val words = sentence.split(Regex("\\s+")).filter { it.any(Char::isLetter) }
+            val photographyOnly = words.isNotEmpty() && words.all { word ->
+                PHOTO_WORDS.any { word.lowercase().trim('.', ',', ';', ':').startsWith(it) }
+            }
+            !photographyOnly && words.size >= 2
         }
         working = kept.joinToString(" ").trim()
         if (working.isEmpty()) return ""
         // Strip one opener if the sentence begins with it.
-        var lower = working.lowercase()
+        lower = working.lowercase()
         for (opener in PREAMBLE.sortedByDescending { it.length }) {
             if (lower.startsWith(opener)) {
                 working = working.substring(opener.length).trimStart(' ', ',', ':', '-')
@@ -73,6 +99,7 @@ object Arabic {
                 break
             }
         }
+        working = working.replace(Regex("\\s+"), " ").trim()
         working = working.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return working.trim()
     }

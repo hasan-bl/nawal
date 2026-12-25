@@ -128,6 +128,32 @@ object Trace {
 
 /** Turns a full-size camera JPEG into something a slow uplink can actually send. */
 object Photo {
+    /** Mean brightness of a frame, 0..255, measured on a 64-pixel thumbnail. */
+    fun meanLuminance(jpeg: ByteArray): Int {
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 64) sample *= 2
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return 128
+            var total = 0L
+            var count = 0
+            for (x in 0 until bitmap.width step 2) {
+                for (y in 0 until bitmap.height step 2) {
+                    val pixel = bitmap.getPixel(x, y)
+                    val r = (pixel shr 16) and 0xFF
+                    val g = (pixel shr 8) and 0xFF
+                    val b = pixel and 0xFF
+                    total += (r * 299 + g * 587 + b * 114) / 1000
+                    count++
+                }
+            }
+            bitmap.recycle()
+            if (count == 0) 128 else (total / count).toInt()
+        }.getOrDefault(128)
+    }
+
     /** Downscales to [maxEdge] pixels on the long side and re-encodes at [quality]. */
     fun shrink(jpeg: ByteArray, maxEdge: Int = 1024, quality: Int = 80): ByteArray {
         return runCatching {
@@ -178,12 +204,41 @@ object Speak {
     private const val KEY_ENGINE = "engine"
     private const val KEY_VOICE = "voice"
     private const val KEY_RATE = "rate"
+    private const val KEY_STREAM = "stream"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun engine(context: Context): String? = prefs(context).getString(KEY_ENGINE, null)
     fun voice(context: Context): String? = prefs(context).getString(KEY_VOICE, null)
     fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.0f)
+
+    /**
+     * Which stream the description is spoken on.
+     *
+     * "accessibility" follows the volume he uses for his screen reader and is not silenced by
+     * other apps' media; "media" behaves like music and gets ducked or paused by other playback.
+     * The accessibility stream is the default because a screen-reader user is the one who gains.
+     */
+    fun stream(context: Context): String = prefs(context).getString(KEY_STREAM, "accessibility") ?: "accessibility"
+
+    fun setStream(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_STREAM, value).apply()
+        applyAudio(context)
+    }
+
+    private fun attributes(stream: String): android.media.AudioAttributes =
+        android.media.AudioAttributes.Builder()
+            .setUsage(
+                if (stream == "media") android.media.AudioAttributes.USAGE_MEDIA
+                else android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
+            )
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+    /** Puts the chosen stream on the live engine, if there is one. */
+    fun applyAudio(context: Context) {
+        runCatching { tts?.setAudioAttributes(attributes(stream(context))) }
+    }
 
     fun setEngine(context: Context, packageName: String?) {
         prefs(context).edit().putString(KEY_ENGINE, packageName).apply()
@@ -247,6 +302,7 @@ object Speak {
                     runCatching { instance.language = Locale("ar") }
                 }
                 runCatching { instance.setSpeechRate(rate(context)) }
+                runCatching { instance.setAudioAttributes(attributes(stream(context))) }
                 runCatching {
                     instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) { speaking = true }
@@ -283,6 +339,7 @@ object Speak {
         runCatching {
             if (tts == null) start(context)
             runCatching { tts?.setSpeechRate(rate(context)) }
+            runCatching { tts?.setAudioAttributes(attributes(stream(context))) }
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nawal-" + System.currentTimeMillis())
         }
     }

@@ -48,6 +48,22 @@ class ArabicGuardTest {
     }
 
     @Test
+    fun whatASmallModelUsuallySays() {
+        // The exact shape SmolVLM2 answers with: a mention of the image wrapped around a real
+        // description. This must survive with the description intact.
+        val samples = listOf(
+            "The image shows a wooden chair in front of you.",
+            "This photo shows a black cloth with golden patterns on a table.",
+            "The image shows a person sitting on a chair, the room is dim.",
+        )
+        samples.forEach { sample ->
+            val cleaned = Arabic.cleanEnglish(sample)
+            println("TRACE '" + sample + "' -> '" + cleaned + "'")
+            assertTrue("kept something for: " + sample, cleaned.isNotBlank())
+        }
+    }
+
+    @Test
     fun aMostlyLatinSentenceIsRecognisedAsFailed() {
         val share = Arabic.latinShare("The image quality is good today")
         println("TRACE latinShare=" + share)

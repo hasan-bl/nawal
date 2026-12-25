@@ -38,7 +38,22 @@ object Local {
             "where it is. No preamble, no opening phrase, no mention of a photo, an image, a camera, " +
             "resolution, quality or taking a picture. Plain everyday words, no brand names."
     private const val PROMPT_SHORT = "صف ما تراه بجملة واحدة قصيرة، واذكر الجهة."
-    private const val MAX_TOKENS = 40
+    private const val SYSTEM_AR_DETAILED =
+        "You describe the scene for a blind person in two or three short sentences. Say what the " +
+            "thing is, where it is, how far it is, and the details worth hearing. No preamble, no " +
+            "mention of a photo, an image, a camera or resolution. Plain everyday words."
+    private const val PROMPT_DETAILED = "صف ما تراه في جملتين أو ثلاث، واذكر الجهة والمسافة والتفاصيل المهمة."
+
+    /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
+    fun detailed(context: android.content.Context): Boolean =
+        context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+            .getString("length", "short") == "detailed"
+
+    fun setDetailed(context: android.content.Context, value: Boolean) =
+        context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+            .edit().putString("length", if (value) "detailed" else "short").apply()
+    private const val MAX_TOKENS_SHORT = 40
+    private const val MAX_TOKENS_DETAILED = 96
 
     private var engine: Engine? = null
     private var loadedPath: String? = null
@@ -131,15 +146,19 @@ object Local {
     /** One description. Runs on the calling thread, so callers use Dispatchers.IO. */
     suspend fun describe(context: Context, jpeg: ByteArray): String {
         val current = load(context) ?: return ""
-        // 1.1.70: rules in the system instruction, the short request as the only user turn, text
-        // before the image, no sampler, 128 tokens.
+        val detailed = detailed(context)
+        val maxTokens = if (detailed) MAX_TOKENS_DETAILED else MAX_TOKENS_SHORT
+        val prompt = if (detailed) PROMPT_DETAILED else PROMPT_SHORT
+        // 1.1.70: rules in the system instruction, the request as the only user turn, text before
+        // the image, no sampler. The token cap follows his choice of length.
         val config = ConversationConfig(
-            systemInstruction = Contents.of(SYSTEM_AR),
-            maxOutputToken = MAX_TOKENS,
+            systemInstruction = Contents.of(if (detailed) SYSTEM_AR_DETAILED else SYSTEM_AR),
+            maxOutputToken = maxTokens,
         )
+        Trace.mark(context, "local: length=" + (if (detailed) "detailed" else "short") + " maxTokens=" + maxTokens)
         val conversation = current.createConversation(config)
         return try {
-            val contents = Contents.of(Content.Text(PROMPT_SHORT), Content.ImageBytes(jpeg))
+            val contents = Contents.of(Content.Text(prompt), Content.ImageBytes(jpeg))
             val builder = StringBuilder()
             conversation.sendMessageStream(contents).collect { message ->
                 builder.append(

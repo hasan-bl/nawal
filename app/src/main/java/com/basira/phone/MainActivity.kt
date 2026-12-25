@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
     private var camera: androidx.camera.core.Camera? = null
     private var hasTorch by mutableStateOf(false)
     private var torchOn by mutableStateOf(false)
+    private var torchMode by mutableStateOf("auto")
+    private var lastTorchSwitchAt = 0L
     private var rateWarned = false
     private var loop: Job? = null
     private var lastSpoken: String = ""
@@ -183,16 +185,26 @@ class MainActivity : ComponentActivity() {
             if (hasTorch) {
                 Button(
                     onClick = {
-                        val on = !torchOn
-                        torchOn = on
-                        Trace.event(context, "press: torch " + on)
-                        val applied = runCatching { camera?.cameraControl?.enableTorch(on) }.isSuccess
-                        status = if (on) "الفلاش مفتوح" else "الفلاش مغلق"
-                        Speak.say(context, if (on) "الفلاش مفتوح" else "الفلاش مغلق")
-                        if (!applied) Speak.say(context, "تعذّر تشغيل الفلاش")
+                        torchMode = when (torchMode) {
+                            "auto" -> "on"
+                            "on" -> "off"
+                            else -> "auto"
+                        }
+                        Trace.event(context, "press: torch-mode " + torchMode)
+                        val on = when (torchMode) {
+                            "on" -> true
+                            "off" -> false
+                            else -> torchOn
+                        }
+                        if (torchMode != "auto") {
+                            torchOn = on
+                            runCatching { camera?.cameraControl?.enableTorch(on) }
+                        }
+                        status = torchLabel()
+                        Speak.say(context, torchLabel())
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
-                ) { Text(if (torchOn) "الفلاش: مفتوح" else "الفلاش: مغلق", fontSize = 18.sp) }
+                ) { Text(torchLabel(), fontSize = 18.sp) }
             }
             Button(
                 onClick = {
@@ -211,6 +223,19 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("الحصة", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val detailed = !Local.detailed(context)
+                    Local.setDetailed(context, detailed)
+                    Trace.event(context, "press: length " + if (detailed) "detailed" else "short")
+                    Speak.say(
+                        context,
+                        if (detailed) "وصف مفصل: جملتان أو ثلاث، وفيه المسافة والتفاصيل."
+                        else "وصف قصير: جملة واحدة، الشيء وأين هو.",
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text(if (Local.detailed(context)) "الوصف: مفصل" else "الوصف: قصير", fontSize = 18.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: voice")
@@ -325,6 +350,29 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) { Text(voice.locale.displayName + " — " + voice.name.take(24), fontSize = 16.sp) }
             }
+            Text(
+                text = "المسار الحالي: " + if (Speak.stream(context) == "media") "مسار الوسائط" else "مسار إمكانية الوصول",
+                color = Color.White,
+                fontSize = 18.sp,
+            )
+            Button(
+                onClick = {
+                    Trace.event(context, "press: stream accessibility")
+                    Speak.setStream(context, "accessibility")
+                    refresh++
+                    Speak.say(context, "مسار إمكانية الوصول. يتبع صوت قارئ الشاشة، ولا يوقفه صوت آخر.")
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("مسار إمكانية الوصول" + if (Speak.stream(context) == "accessibility") " — مختار" else "", fontSize = 17.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: stream media")
+                    Speak.setStream(context, "media")
+                    refresh++
+                    Speak.say(context, "مسار الوسائط. يتبعه مفتاح صوت الوسائط، وقد يخفضه أو يوقفه تطبيق آخر.")
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("مسار الوسائط" + if (Speak.stream(context) == "media") " — مختار" else "", fontSize = 17.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: voice-test")
@@ -442,6 +490,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun torchLabel(): String = when (torchMode) {
+        "on" -> "الفلاش: شغّال"
+        "off" -> "الفلاش: مطفأ"
+        else -> "الفلاش: تلقائي"
+    }
+
+    /**
+     * In automatic mode the frame we already have decides: below 40 out of 255 the light comes on,
+     * above 80 it goes off, and a switch is never made twice within five seconds. Any manual choice
+     * turns automatic off for the session, so it never fights him.
+     */
+    private fun maybeAutoTorch(context: android.content.Context, jpeg: ByteArray) {
+        if (!hasTorch || torchMode != "auto") return
+        val now = System.currentTimeMillis()
+        if (now - lastTorchSwitchAt < 5_000L) return
+        val brightness = Photo.meanLuminance(jpeg)
+        Trace.mark(context, "torch: auto luminance=" + brightness + " on=" + torchOn)
+        if (!torchOn && brightness < 40) {
+            torchOn = true
+            lastTorchSwitchAt = now
+            runCatching { camera?.cameraControl?.enableTorch(true) }
+            Trace.event(context, "torch: auto on at " + brightness)
+            Speak.say(context, "المكان مظلم، شغّلت الفلاش")
+        } else if (torchOn && brightness > 80) {
+            torchOn = false
+            lastTorchSwitchAt = now
+            runCatching { camera?.cameraControl?.enableTorch(false) }
+            Trace.event(context, "torch: auto off at " + brightness)
+            Speak.say(context, "المكان مضيء، أطفأت الفلاش")
+        }
+    }
+
     private fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
@@ -529,6 +609,7 @@ class MainActivity : ComponentActivity() {
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw) }
         file.delete()
         Trace.mark(this, "describe: captured " + raw.size + " -> sent " + bytes.size)
+        maybeAutoTorch(this, bytes)
         status = "أصف الصورة"
         val answer = answer(bytes)
         if (answer.isBlank()) {
