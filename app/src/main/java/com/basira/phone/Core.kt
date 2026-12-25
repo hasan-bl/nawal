@@ -497,7 +497,14 @@ object Speak {
         }
     }
 
+    /** Speaks through the app's own level when he has turned it on, and directly otherwise. */
     fun say(context: Context, text: String) {
+        if (Voice.enabled(context) && Voice.say(context, text, flush = true)) return
+        sayDirect(context, text)
+    }
+
+    /** The proven path: the engine speaks to its own stream. Voice falls back to this. */
+    fun sayDirect(context: Context, text: String) {
         if (text.isBlank()) return
         Trace.mark(context, "speak: " + text.take(40))
         runCatching {
@@ -531,6 +538,11 @@ object Speak {
      * would chop the description in half, which is worse than the name arriving a second later.
      */
     fun sayNext(context: Context, text: String) {
+        if (Voice.enabled(context) && Voice.say(context, text, flush = false)) return
+        sayNextDirect(context, text)
+    }
+
+    fun sayNextDirect(context: Context, text: String) {
         if (text.isBlank()) return
         runCatching {
             if (tts == null) start(context)
@@ -544,6 +556,9 @@ object Speak {
     }
 
     fun sayTimed(context: Context, text: String, onSpoken: (Long) -> Unit) {
+        // The app's own level, when he asked for it: one line at a time, on the accessibility
+        // stream, with a gain this app owns. Anything that goes wrong falls back to the engine.
+        if (Voice.enabled(context) && Voice.say(context, text, flush = true)) return
         if (text.isBlank()) return
         // Never go silent without a reason he can act on.
         val level = volume(context)

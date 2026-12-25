@@ -1,0 +1,319 @@
+package com.basira.phone
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * The app's own voice level.
+ *
+ * The accessibility stream and the media stream are both set by other things: the screen reader's
+ * level, other apps' playback. He asked for one level that belongs to this app alone, so the
+ * sentence is rendered to a file first, scaled here, and played on the accessibility stream at a
+ * gain this app owns. Peak normalisation caps the scale at full scale, so raising it never clips.
+ *
+ * The whole path is optional at runtime: if synthesis fails or takes too long, the caller falls
+ * back to speaking directly. A quiet app is bad; a silent one is worse.
+ */
+object Voice {
+    private const val PREFS = "nawal_voice"
+    private const val KEY_GAIN = "gain"
+    private const val KEY_ENABLED = "own_volume"
+
+    const val MIN_GAIN = 0
+    const val MAX_GAIN = 200
+    const val STEP = 10
+    const val DEFAULT_GAIN = 100
+
+    /** Above this, the wait is worse than the level: speak directly instead. */
+    private const val SYNTHESIS_BUDGET_MS = 400L
+
+    fun gain(context: Context): Int =
+        prefs(context).getInt(KEY_GAIN, DEFAULT_GAIN).coerceIn(MIN_GAIN, MAX_GAIN)
+
+    fun setGain(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_GAIN, value.coerceIn(MIN_GAIN, MAX_GAIN)).apply()
+    }
+
+    /** Off by default: the proven direct path stays the default until his own trace shows the new
+     *  one is fast enough on his phone. It is his switch to flip, and it stays flipped. */
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
+
+    fun setEnabled(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ENABLED, on).apply()
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private class Line(val text: String, val flush: Boolean)
+
+    private val queue = LinkedBlockingQueue<Line>()
+    private val lines = AtomicLong(0)
+    @Volatile private var worker: Thread? = null
+
+    @Volatile private var engine: TextToSpeech? = null
+    private var engineReady = CountDownLatch(1)
+    private val done = java.util.concurrent.ConcurrentHashMap<String, CountDownLatch>()
+
+    /**
+     * Speaks [text] on the app's own level.
+     *
+     * flush = true replaces anything waiting (a new description); flush = false queues behind it
+     * (a name goes after the description, never over it). Returns false when the caller should use
+     * the plain engine instead.
+     */
+    fun say(context: Context, text: String, flush: Boolean): Boolean {
+        if (text.isBlank()) return false
+        if (!enabled(context)) return false
+        if (flush) queue.clear()
+        queue.offer(Line(text, flush))
+        startWorker(context)
+        return true
+    }
+
+    /** Drops everything waiting and stops the current line: used when he stops the loop. */
+    fun stop() {
+        queue.clear()
+    }
+
+    private fun startWorker(context: Context) {
+        if (worker?.isAlive == true) return
+        synchronized(this) {
+            if (worker?.isAlive == true) return
+            val thread = Thread({
+                while (true) {
+                    val line = queue.poll(30, TimeUnit.SECONDS) ?: continue
+                    runCatching { play(context.applicationContext, line.text) }
+                }
+            }, "basira-voice")
+            thread.isDaemon = true
+            worker = thread
+            thread.start()
+        }
+    }
+
+    private fun engine(context: Context): TextToSpeech? {
+        engine?.let { return it }
+        synchronized(this) {
+            engine?.let { return it }
+            val chosen = Speak.engine(context)
+            val listener = TextToSpeech.OnInitListener { status ->
+                val instance = engine
+                if (instance != null && status == TextToSpeech.SUCCESS) {
+                    val wanted = Speak.voice(context)
+                    val applied = wanted != null && runCatching {
+                        instance.voice = instance.voices?.firstOrNull { it.name == wanted }
+                    }.isSuccess && instance.voice?.name == wanted
+                    if (!applied) runCatching { instance.language = java.util.Locale("ar") }
+                    runCatching { instance.setSpeechRate(Speak.rate(context)) }
+                    runCatching {
+                        instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) = Unit
+                            override fun onDone(utteranceId: String?) {
+                                utteranceId?.let { done.remove(it)?.countDown() }
+                            }
+
+                            @Deprecated("older API")
+                            override fun onError(utteranceId: String?) {
+                                utteranceId?.let { done.remove(it)?.countDown() }
+                            }
+
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                utteranceId?.let { done.remove(it)?.countDown() }
+                            }
+                        })
+                    }
+                }
+                engineReady.countDown()
+            }
+            engine = if (chosen != null) {
+                TextToSpeech(context.applicationContext, listener, chosen)
+            } else {
+                TextToSpeech(context.applicationContext, listener)
+            }
+            return engine
+        }
+    }
+
+    /** Render, scale, play. One line at a time, on one thread, and every file is deleted. */
+    private fun play(context: Context, text: String) {
+        val startedAt = System.currentTimeMillis()
+        val instance = engine(context)
+        if (instance == null) {
+            fallback(context, text, "no engine")
+            return
+        }
+        if (!engineReady.await(SYNTHESIS_BUDGET_MS, TimeUnit.MILLISECONDS)) {
+            fallback(context, text, "engine not ready")
+            return
+        }
+        val file = File(context.cacheDir, "say-" + System.nanoTime() + ".wav")
+        val id = "nawal-own-" + lines.incrementAndGet()
+        val latch = CountDownLatch(1)
+        done[id] = latch
+        runCatching { instance.setSpeechRate(Speak.rate(context)) }
+        val queued = runCatching {
+            instance.synthesizeToFile(text, android.os.Bundle(), file, id)
+        }.getOrDefault(TextToSpeech.ERROR)
+        if (queued != TextToSpeech.SUCCESS) {
+            done.remove(id)
+            file.delete()
+            fallback(context, text, "synthesize refused " + queued)
+            return
+        }
+        val ok = latch.await(SYNTHESIS_BUDGET_MS, TimeUnit.MILLISECONDS)
+        done.remove(id)
+        if (!ok || !file.isFile || file.length() < 44) {
+            file.delete()
+            fallback(context, text, "synthesis slow or empty")
+            return
+        }
+        val latency = System.currentTimeMillis() - startedAt
+        val played = runCatching { render(context, file, text, latency) }.getOrElse { failure ->
+            Trace.event(context, "voice-own: playback failed " + failure.javaClass.simpleName)
+            false
+        }
+        file.delete()
+        if (!played) fallback(context, text, "playback failed")
+    }
+
+    private fun fallback(context: Context, text: String, why: String) {
+        Trace.event(context, "voice-own: fallback " + why)
+        Speak.sayDirect(context, text)
+    }
+
+    /**
+     * The scale actually applied: his gain, capped so the loudest sample lands exactly at full
+     * scale. Raising the level makes the voice louder; it never clips it.
+     */
+    fun scale(peak: Int, percent: Int): Float {
+        val wanted = percent.coerceIn(MIN_GAIN, MAX_GAIN) / 100f
+        if (peak <= 0) return 1f
+        return min(wanted, 32767f / peak)
+    }
+
+    /** Decodes the WAV the engine wrote, applies the app's gain, and plays it to the end. */
+    private fun render(context: Context, file: File, text: String, latency: Long): Boolean {
+        val bytes = file.readBytes()
+        val wav = Wav.parse(bytes) ?: run {
+            Trace.event(context, "voice-own: unreadable wav")
+            return false
+        }
+        val samples = wav.samples
+        if (samples.isEmpty()) return false
+        val percent = gain(context)
+        var peak = 0
+        for (value in samples) {
+            val level = abs(value.toInt())
+            if (level > peak) peak = level
+        }
+        // The gain he chose, capped so the loudest sample lands exactly at full scale: raising it
+        // makes the voice louder, never distorted.
+        val factor = scale(peak, percent)
+        if (factor != 1f) {
+            for (index in samples.indices) {
+                samples[index] = (samples[index] * factor).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(wav.sampleRate)
+                    .setChannelMask(if (wav.channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO)
+                    .build(),
+            )
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .setBufferSizeInBytes(
+                AudioTrack.getMinBufferSize(
+                    wav.sampleRate,
+                    if (wav.channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(4096),
+            )
+            .build()
+        try {
+            track.play()
+            val written = track.write(samples, 0, samples.size)
+            Trace.event(
+                context,
+                "speak: own path latency=" + latency + "ms gain=" + percent + " volume=" +
+                    Speak.volume(context) + " peak=" + peak + " factor=" + factor +
+                    " rate=" + Speak.rate(context) + " chars=" + text.length + " written=" + written,
+            )
+            // Let it drain: stopping early would cut the last word.
+            val frames = samples.size / wav.channels
+            val deadline = System.currentTimeMillis() + 30_000
+            while (track.playbackHeadPosition < frames && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            return true
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    /** The smallest WAV reader that matters: RIFF, one fmt chunk, one 16-bit PCM data chunk. */
+    internal class Wav(val sampleRate: Int, val channels: Int, val samples: ShortArray) {
+        companion object {
+            fun parse(bytes: ByteArray): Wav? {
+                if (bytes.size < 44) return null
+                if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte()) return null
+                var position = 12
+                var sampleRate = 0
+                var channels = 0
+                var bits = 0
+                while (position + 8 <= bytes.size) {
+                    val id = String(bytes, position, 4, Charsets.US_ASCII)
+                    val size = readInt(bytes, position + 4)
+                    val body = position + 8
+                    if (size < 0 || body + size > bytes.size) return null
+                    when (id) {
+                        "fmt " -> {
+                            channels = readShort(bytes, body + 2).toInt()
+                            sampleRate = readInt(bytes, body + 4)
+                            bits = readShort(bytes, body + 14).toInt()
+                        }
+                        "data" -> {
+                            if (bits != 16 || channels <= 0 || sampleRate <= 0) return null
+                            val count = size / 2
+                            val samples = ShortArray(count)
+                            for (index in 0 until count) {
+                                samples[index] = readShort(bytes, body + index * 2)
+                            }
+                            return Wav(sampleRate, channels, samples)
+                        }
+                    }
+                    position = body + size + (size % 2)
+                }
+                return null
+            }
+
+            private fun readInt(bytes: ByteArray, at: Int): Int =
+                (bytes[at].toInt() and 0xFF) or
+                    ((bytes[at + 1].toInt() and 0xFF) shl 8) or
+                    ((bytes[at + 2].toInt() and 0xFF) shl 16) or
+                    ((bytes[at + 3].toInt() and 0xFF) shl 24)
+
+            private fun readShort(bytes: ByteArray, at: Int): Short =
+                (((bytes[at + 1].toInt() and 0xFF) shl 8) or (bytes[at].toInt() and 0xFF)).toShort()
+        }
+    }
+}

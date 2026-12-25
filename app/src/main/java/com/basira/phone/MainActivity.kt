@@ -677,6 +677,48 @@ class MainActivity : ComponentActivity() {
             ) { Text("جرّب الصوت", fontSize = 18.sp) }
             Button(
                 onClick = {
+                    val on = !Voice.enabled(context)
+                    Voice.setEnabled(context, on)
+                    Trace.event(context, "press: own-voice " + on)
+                    status = if (on) {
+                        "الصوت المستقل: مفعّل. مستوى التطبيق وحده، وإن تعثّر رجع للنطق المباشر."
+                    } else {
+                        "الصوت المستقل: موقوف. النطق المباشر كما هو."
+                    }
+                    refresh++
+                    Speak.say(context, status)
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
+                    contentDescription = "الصوت المستقل"
+                    stateDescription = if (Voice.enabled(context)) "مفعّل" else "موقوف"
+                },
+            ) { Text(if (Voice.enabled(context)) "الصوت المستقل: مفعّل" else "الصوت المستقل: موقوف", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val next = (Voice.gain(context) - Voice.STEP).coerceAtLeast(Voice.MIN_GAIN)
+                    Voice.setGain(context, next)
+                    Trace.event(context, "press: gain " + next)
+                    val line = "مستوى صوت التطبيق " + next + " بالمئة"
+                    status = line
+                    refresh++
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("أخفض — " + Voice.gain(context) + " بالمئة", fontSize = 17.sp) }
+            Button(
+                onClick = {
+                    val next = (Voice.gain(context) + Voice.STEP).coerceAtMost(Voice.MAX_GAIN)
+                    Voice.setGain(context, next)
+                    Trace.event(context, "press: gain " + next)
+                    val line = "مستوى صوت التطبيق " + next + " بالمئة"
+                    status = line
+                    refresh++
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("ارفع — " + Voice.gain(context) + " بالمئة", fontSize = 17.sp) }
+            Button(
+                onClick = {
                     val next = (Speak.rate(context) - 0.1f).coerceAtLeast(1.0f)
                     Speak.setRate(context, next)
                     Trace.event(context, "press: rate " + next)
