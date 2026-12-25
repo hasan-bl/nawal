@@ -57,14 +57,36 @@ class MainActivity : ComponentActivity() {
     private var localOn by mutableStateOf(false)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
+    private var intervalSec by mutableStateOf(3)
+    private var camera: androidx.camera.core.Camera? = null
+    private var hasTorch by mutableStateOf(false)
+    private var torchOn by mutableStateOf(false)
+    private var rateWarned = false
     private var loop: Job? = null
     private var lastSpoken: String = ""
 
+    private var pendingDescribe = false
+    private var pendingLoop = false
+
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        Trace.mark(this, "camera-permission: " + granted)
-        if (granted) openCamera() else {
+        Trace.event(this, "camera-permission: " + granted)
+        if (granted) {
+            // The press that asked for the camera is carried out now: no second press needed.
+            lifecycleScope.launch {
+                if (!openCameraAndWait()) return@launch
+                when {
+                    pendingLoop -> { pendingLoop = false; startLoop() }
+                    pendingDescribe -> { pendingDescribe = false; describeOnce() }
+                }
+            }
+        } else {
+            pendingDescribe = false
+            pendingLoop = false
             status = "لم يُسمح بالكاميرا"
-            Speak.say(this, "لم يُسمح باستخدام الكاميرا. اسمح بها من إعدادات التطبيق.")
+            Speak.say(
+                this,
+                "لم يُسمح باستخدام الكاميرا. اسمح بها من إعدادات التطبيق، من الأذونات، ثم اضغط صف ما أمامي مرة أخرى.",
+            )
         }
     }
 
@@ -87,9 +109,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
             localOn = Local.enabled(context)
+            intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                .getInt("interval", 3)
         }
         when (screen) {
             "downloads" -> DownloadsScreen(context)
+            "voice" -> VoiceScreen(context)
             "log" -> LogScreen(context)
             else -> MainScreen(context)
         }
@@ -103,17 +128,6 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
             Text(text = status, color = Color.White, fontSize = 20.sp)
-            Button(
-                onClick = {
-                    Trace.event(context, "press: open-camera")
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                        openCamera()
-                    } else {
-                        permission.launch(Manifest.permission.CAMERA)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(72.dp),
-            ) { Text("افتح الكاميرا", fontSize = 24.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: describe")
@@ -156,6 +170,57 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
+                    // 2, 3, 5, 10 seconds: the label always carries the rate in pictures a minute.
+                    val next = when (intervalSec) { 2 -> 3; 3 -> 5; 5 -> 10; else -> 2 }
+                    intervalSec = next
+                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                        .edit().putInt("interval", next).apply()
+                    Trace.event(context, "press: interval " + next)
+                    Speak.say(context, "صورة كل " + next + " ثوانٍ، أي " + (60 / next) + " صورة في الدقيقة")
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
+            if (hasTorch) {
+                Button(
+                    onClick = {
+                        val on = !torchOn
+                        torchOn = on
+                        Trace.event(context, "press: torch " + on)
+                        val applied = runCatching { camera?.cameraControl?.enableTorch(on) }.isSuccess
+                        status = if (on) "الفلاش مفتوح" else "الفلاش مغلق"
+                        Speak.say(context, if (on) "الفلاش مفتوح" else "الفلاش مغلق")
+                        if (!applied) Speak.say(context, "تعذّر تشغيل الفلاش")
+                    },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text(if (torchOn) "الفلاش: مفتوح" else "الفلاش: مغلق", fontSize = 18.sp) }
+            }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: quota")
+                    lifecycleScope.launch {
+                        val quota = withContext(Dispatchers.IO) { Net.quota(context) }
+                        if (quota == null) {
+                            status = "تعذّر قراءة الحصة"
+                            Speak.say(context, "تعذّر قراءة الحصة الآن")
+                        } else {
+                            val (remaining, limit) = quota
+                            status = "بقي " + remaining + " من " + limit + " اليوم"
+                            Speak.say(context, "بقي لك " + remaining + " صورة من " + limit + " اليوم")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("الحصة", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: voice")
+                    screen = "voice"
+                    Speak.say(context, "شاشة الصوت")
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("الصوت", fontSize = 20.sp) }
+            Button(
+                onClick = {
                     Trace.event(context, "press: downloads")
                     screen = "downloads"
                     Speak.say(context, "شاشة التنزيلات")
@@ -186,7 +251,8 @@ class MainActivity : ComponentActivity() {
             Text(
                 text = when {
                     modelReady -> "نموذج الوصف: موجود"
-                    modelPart > 0 -> "نموذج الوصف: ناقص، " + modelPart / (1024 * 1024) + " من 346 ميغا"
+                    modelPart > 0 -> "نموذج الوصف: ناقص، " + modelPart / (1024 * 1024) + " من 346 ميغا، " +
+                        (modelPart * 100 / Local.SIZE) + " بالمئة"
                     else -> "نموذج الوصف: غير موجود، 346 ميغا"
                 },
                 color = Color.White,
@@ -199,7 +265,9 @@ class MainActivity : ComponentActivity() {
             Text(
                 text = when {
                     translatorReady -> "المترجم: موجود"
-                    Translator.presentBytes(context) > 0 -> "المترجم: ناقص، " + Translator.presentBytes(context) / (1024 * 1024) + " من 112 ميغا"
+                    Translator.presentBytes(context) > 0 -> "المترجم: ناقص، " + Translator.presentBytes(context) / (1024 * 1024) + " من 112 ميغا، " +
+                        (Translator.presentBytes(context) * 100 /
+                            (Translator.ENCODER_SIZE + Translator.DECODER_SIZE + Translator.TOKENIZER_SIZE)) + " بالمئة"
                     else -> "المترجم: غير موجود، 112 ميغا"
                 },
                 color = Color.White,
@@ -209,6 +277,79 @@ class MainActivity : ComponentActivity() {
                 onClick = { startTranslatorDownload(context) { refresh++ } },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text(if (translatorReady) "المترجم جاهز" else if (Translator.presentBytes(context) > 0) "أكمل تنزيل المترجم" else "نزّل المترجم", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: back")
+                    screen = "main"
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
+    @Composable
+    private fun VoiceScreen(context: android.content.Context) {
+        var refresh by remember { mutableStateOf(0) }
+        val engines = remember(refresh) { Speak.engines(context) }
+        val current = Speak.engine(context)
+        val voices = remember(refresh, current) { current?.let { Speak.voices(context, it) } ?: emptyList() }
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("الصوت", color = Color.White, fontSize = 26.sp)
+            Text(
+                text = "المحرّك الحالي: " + (engines.firstOrNull { it.first == current }?.second ?: "الافتراضي"),
+                color = Color.White,
+                fontSize = 18.sp,
+            )
+            engines.take(6).forEach { (pkg, label) ->
+                Button(
+                    onClick = {
+                        Trace.event(context, "press: engine " + pkg)
+                        Speak.setEngine(context, pkg)
+                        Speak.setVoice(context, null)
+                        Speak.start(context)
+                        Speak.say(context, "اخترت " + label)
+                        refresh++
+                    },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text(label + if (pkg == current) " — مختار" else "", fontSize = 17.sp) }
+            }
+            Text(text = "أصوات عربية في هذا المحرّك:", color = Color.White, fontSize = 18.sp)
+            voices.filter { it.locale.language == "ar" }.take(6).forEach { voice ->
+                Button(
+                    onClick = {
+                        Trace.event(context, "press: voice " + voice.name)
+                        Speak.setVoice(context, voice.name)
+                        Speak.say(context, "هذا صوت " + voice.locale.displayName)
+                        refresh++
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) { Text(voice.locale.displayName + " — " + voice.name.take(24), fontSize = 16.sp) }
+            }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: voice-test")
+                    Speak.say(context, "هذا اختبار للصوت. أمامك قماش أسود ونقوش ذهبية.")
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("جرّب الصوت", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val next = (Speak.rate(context) - 0.1f).coerceAtLeast(0.5f)
+                    Speak.setRate(context, next)
+                    Trace.event(context, "press: rate " + next)
+                    Speak.say(context, "سرعة الكلام " + (next * 100).toInt() + " بالمئة")
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("أبطأ — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
+            Button(
+                onClick = {
+                    val next = (Speak.rate(context) + 0.1f).coerceAtMost(2.0f)
+                    Speak.setRate(context, next)
+                    Trace.event(context, "press: rate " + next)
+                    Speak.say(context, "سرعة الكلام " + (next * 100).toInt() + " بالمئة")
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("أسرع", fontSize = 17.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -243,16 +384,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Speaks a milestone for every quarter of a download, so he knows it is moving. */
+    private val announced = HashMap<String, Int>()
+
+    /** Speaks every tenth of a download, once, and says when it is complete. */
     private fun speakProgress(context: android.content.Context, name: String, line: String) {
-        val spoken = when {
-            line.contains(" 25%") -> "الربع"
-            line.contains(" 50%") -> "النصف"
-            line.contains(" 75%") -> "ثلاثة أرباع"
-            line.contains("ready") -> "تم"
-            else -> return
+        val percent = Regex("(\\d{1,3})%").find(line)?.groupValues?.get(1)?.toIntOrNull()
+        if (percent != null) {
+            val step = percent / 10
+            val last = announced[name] ?: -1
+            if (step > last) {
+                announced[name] = step
+                Speak.progress(context, name + ": " + (step * 10) + " بالمئة")
+            }
+            return
         }
-        Speak.say(context, name + ": " + spoken)
+        if (line.contains("ready")) {
+            announced[name] = 10
+            Speak.say(context, "اكتمل التنزيل. " + name + " جاهز")
+        }
     }
 
     private fun startModelDownload(context: android.content.Context, done: () -> Unit) {
@@ -293,51 +442,89 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openCamera() {
+    private fun hasCameraPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    /** Opens the camera and waits until it is bound. False means it could not be opened. */
+    private suspend fun openCameraAndWait(): Boolean {
         val view = previewView ?: run {
             status = "الكاميرا لم تجهز بعد"
             Trace.mark(this, "open-camera: no preview view")
-            return
+            return false
         }
         Trace.mark(this, "open-camera: start")
-        val future = ProcessCameraProvider.getInstance(this)
-        future.addListener({
-            runCatching {
-                val provider = future.get()
-                val preview = Preview.Builder().build()
-                preview.surfaceProvider = view.surfaceProvider
-                val imageCapture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-                provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
-                capture = imageCapture
-                status = "الكاميرا جاهزة"
-                Trace.mark(this, "open-camera: bound")
-                Speak.say(this, "الكاميرا جاهزة")
-            }.onFailure { failure ->
-                status = "تعذّر فتح الكاميرا"
-                Trace.mark(this, "open-camera failed: " + failure.javaClass.simpleName + " " + (failure.message ?: "").take(80))
-                Speak.say(this, "تعذّر فتح الكاميرا")
-            }
-        }, ContextCompat.getMainExecutor(this))
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val future = ProcessCameraProvider.getInstance(this)
+            future.addListener({
+                val ok = runCatching {
+                    val provider = future.get()
+                    val preview = Preview.Builder().build()
+                    preview.surfaceProvider = view.surfaceProvider
+                    val imageCapture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build()
+                    provider.unbindAll()
+                    val bound = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                    camera = bound
+                    capture = imageCapture
+                    val flash = runCatching { bound.cameraInfo.hasFlashUnit() }.getOrDefault(false)
+                    if (flash != hasTorch) {
+                        hasTorch = flash
+                        if (!flash) Speak.say(this, "هذا الجهاز لا يحتوي على فلاش")
+                    }
+                    if (hasTorch && torchOn) {
+                        // The camera was rebound: put the light back on rather than leaving him in
+                        // the dark without a word.
+                        runCatching { bound.cameraControl.enableTorch(true) }
+                        Speak.say(this, "أعدت تشغيل الفلاش")
+                    }
+                    true
+                }.getOrElse { failure ->
+                    status = "تعذّر فتح الكاميرا"
+                    Trace.event(this, "open-camera failed: " + failure.javaClass.simpleName + " " + (failure.message ?: "").take(80))
+                    false
+                }
+                if (ok) {
+                    status = "الكاميرا جاهزة"
+                    Trace.mark(this, "open-camera: bound")
+                    // Warm what the first description will need, so the wait happens here and not
+                    // in front of him with the camera pointed at something.
+                    if (Local.enabled(this) && Local.ready(this) && Translator.isReady(this)) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val started = System.currentTimeMillis()
+                            runCatching { Local.load(this@MainActivity) }
+                            runCatching { Translator.warm(this@MainActivity) }
+                            Trace.mark(this@MainActivity, "warm: done ms=" + (System.currentTimeMillis() - started))
+                        }
+                    }
+                }
+                if (continuation.isActive) continuation.resume(ok) { _, _, _ -> }
+            }, ContextCompat.getMainExecutor(this))
+        }
     }
 
     /** One photo, one description, spoken. */
     private suspend fun describeOnce(): String {
-        val imageCapture = capture ?: run {
-            status = "افتح الكاميرا أولاً"
-            Trace.mark(this, "describe: camera not open")
-            Speak.say(this, "افتح الكاميرا أولاً")
-            return ""
+        val imageCapture = when {
+            capture != null -> capture!!
+            hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: return ""
+            else -> {
+                pendingDescribe = true
+                Trace.event(this, "describe: asking for the camera")
+                Speak.say(this, "أحتاج إذن الكاميرا أولاً")
+                permission.launch(Manifest.permission.CAMERA)
+                return ""
+            }
         }
         status = "ألتقط الصورة"
+        val captureStartedAt = System.currentTimeMillis()
         val file = runCatching { shoot(imageCapture) }.getOrElse { failure ->
             Trace.mark(this, "describe: capture failed " + failure.javaClass.simpleName)
             status = "تعذّر التصوير"
             Speak.say(this, "تعذّر التصوير")
             return ""
         }
+        Trace.mark(this, "capture: ms=" + (System.currentTimeMillis() - captureStartedAt))
         val raw = withContext(Dispatchers.IO) { file.readBytes() }
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw) }
         file.delete()
@@ -357,8 +544,20 @@ class MainActivity : ComponentActivity() {
         if (Local.enabled(this)) {
             if (Local.ready(this) && Translator.isReady(this)) {
                 Trace.mark(this, "describe: local path")
-                val english = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
-                Trace.mark(this, "local: model answered chars=" + english.length)
+                val modelStartedAt = System.currentTimeMillis()
+                val rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
+                Trace.mark(
+                    this@MainActivity,
+                    "local: model done ms=" + (System.currentTimeMillis() - modelStartedAt) +
+                        " chars=" + rawEnglish.length,
+                )
+                val english = Arabic.cleanEnglish(rawEnglish)
+                Trace.mark(this@MainActivity, "local: after filter chars=" + english.length)
+                if (english.isBlank()) {
+                    status = "لم أستطع وصف ما أمامي"
+                    Speak.say(this@MainActivity, "لم أستطع وصف ما أمامي هذه المرة. أعد المحاولة.")
+                    return ""
+                }
                 if (english.isNotBlank()) {
                     val startedAt = System.currentTimeMillis()
                     Trace.mark(this, "translate: start chars=" + english.length)
@@ -376,7 +575,15 @@ class MainActivity : ComponentActivity() {
                         Speak.say(this@MainActivity, "عذراً، لم أستطع ترجمة الوصف إلى العربية. المترجم غير جاهز الآن.")
                         return ""
                     }
-                    text = arabic
+                    // Nothing English reaches his ear: known words are replaced, the rest is spelled
+                    // in Arabic letters, and a sentence that is mostly Latin is a failed translation.
+                    if (Arabic.latinShare(arabic) > 0.5) {
+                        Trace.event(this@MainActivity, "translate: mostly latin, dropped")
+                        status = "لم أستطع ترجمة الوصف"
+                        Speak.say(this@MainActivity, "عذراً، لم أستطع ترجمة الوصف إلى العربية.")
+                        return ""
+                    }
+                    text = Arabic.arabize(arabic)
                 }
             } else {
                 Trace.mark(this@MainActivity, "describe: local on but files missing")
@@ -391,18 +598,28 @@ class MainActivity : ComponentActivity() {
         return text.trim()
     }
 
-    /** Continuous description: a frame every few seconds, spoken only when it says something new. */
+    /** Continuous description: one frame at a time, at his chosen rate, skipping rather than queueing. */
     private fun startLoop() {
         if (capture == null) {
-            status = "افتح الكاميرا أولاً"
-            Speak.say(this, "افتح الكاميرا أولاً")
+            if (!hasCameraPermission()) {
+                pendingLoop = true
+                Trace.event(this, "loop: asking for the camera")
+                Speak.say(this, "أحتاج إذن الكاميرا أولاً")
+                permission.launch(Manifest.permission.CAMERA)
+                return
+            }
+            lifecycleScope.launch {
+                if (openCameraAndWait()) startLoop() else Speak.say(this@MainActivity, "تعذّر فتح الكاميرا")
+            }
             return
         }
         running = true
         lastSpoken = ""
-        Speak.say(this, "بدأ الوصف المستمر")
-        Trace.mark(this, "loop: start")
+        rateWarned = false
+        Speak.say(this, "بدأ الوصف المستمر، صورة كل " + intervalSec + " ثوانٍ")
+        Trace.event(this, "loop: start interval=" + intervalSec)
         loop = lifecycleScope.launch {
+            var skipped = 0
             while (isActive && running) {
                 val startedAt = System.currentTimeMillis()
                 val text = describeOnce()
@@ -411,8 +628,20 @@ class MainActivity : ComponentActivity() {
                     Speak.say(this@MainActivity, text)
                 }
                 val spent = System.currentTimeMillis() - startedAt
-                Trace.mark(this@MainActivity, "loop: frame done in " + spent + "ms chars=" + text.length)
-                delay(500L)
+                val budget = intervalSec * 1000L
+                Trace.mark(this@MainActivity, "loop: frame ms=" + spent + " budget=" + budget + " chars=" + text.length)
+                if (spent > budget) {
+                    // A frame that cannot finish inside the interval is dropped, never queued: a
+                    // description of a scene that has gone is worse than no description.
+                    skipped++
+                    if (skipped >= 2 && !rateWarned) {
+                        rateWarned = true
+                        Trace.event(this@MainActivity, "loop: cannot hold " + intervalSec + "s")
+                        Speak.say(this@MainActivity, "الوصف أبطأ من المعدل المختار. اختر مدة أطول بين الصور.")
+                    }
+                } else {
+                    delay(budget - spent)
+                }
             }
         }
     }

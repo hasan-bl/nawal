@@ -150,7 +150,10 @@ object Translator {
             loadTokenizer(tokenizer(context))
             val environment = OrtEnvironment.getEnvironment()
             env = environment
-            val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
+            // Half the cores, capped at four: ONNX saturates badly on a phone if it takes them all.
+            val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+            Trace.mark(context, "translator: threads=" + threads)
+            val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads) }
             encoderSession = environment.createSession(encoder(context).absolutePath, options)
             decoderSession = environment.createSession(decoder(context).absolutePath, options)
             lastError = null
@@ -161,6 +164,14 @@ object Translator {
             decoderSession = null
             false
         }
+    }
+
+    /** Loads the tokenizer and both sessions ahead of the first description. */
+    fun warm(context: Context) {
+        if (!isReady(context)) return
+        val started = System.currentTimeMillis()
+        prepare(context)
+        Trace.mark(context, "translator: warm ms=" + (System.currentTimeMillis() - started))
     }
 
     /** Drops the loaded sessions so a re-download is actually used. */

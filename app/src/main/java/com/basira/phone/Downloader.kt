@@ -86,7 +86,7 @@ object Downloader {
                                     out.write(buffer, 0, read)
                                     written += read
                                     sinceMark += read
-                                    if (sinceMark >= size / 4) {
+                                    if (sinceMark >= size / 10) {
                                         sinceMark = 0
                                         log("download: " + name + " " + (written * 100 / size) + "%")
                                     }

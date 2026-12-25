@@ -158,12 +158,118 @@ object Photo {
     }
 }
 
-/** Speaking. His own engine is the system default; nothing here gates on a voice being reported. */
+/**
+ * Speaking, through an engine he chooses.
+ *
+ * The app never assumes it can share the screen reader's voice: it speaks through a named engine
+ * and voice, saved in its own settings, with the system default as the fallback. If the chosen
+ * engine or voice disappears, it says so once in Arabic and keeps working on the default.
+ */
 object Speak {
     private var tts: TextToSpeech? = null
+    private var boundEngine: String? = null
     @Volatile private var ready = false
 
+    /** True while a sentence is being spoken, so a progress number never talks over it. */
+    @Volatile var speaking = false
+        private set
+
+    private const val PREFS = "nawal_voice"
+    private const val KEY_ENGINE = "engine"
+    private const val KEY_VOICE = "voice"
+    private const val KEY_RATE = "rate"
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun engine(context: Context): String? = prefs(context).getString(KEY_ENGINE, null)
+    fun voice(context: Context): String? = prefs(context).getString(KEY_VOICE, null)
+    fun rate(context: Context): Float = prefs(context).getFloat(KEY_RATE, 1.0f)
+
+    fun setEngine(context: Context, packageName: String?) {
+        prefs(context).edit().putString(KEY_ENGINE, packageName).apply()
+        shutdown()
+    }
+
+    fun setVoice(context: Context, name: String?) {
+        prefs(context).edit().putString(KEY_VOICE, name).apply()
+        runCatching { tts?.voice = name?.let { tts?.voices?.firstOrNull { v -> v.name == it } } }
+    }
+
+    fun setRate(context: Context, value: Float) {
+        val clamped = value.coerceIn(0.5f, 2.0f)
+        prefs(context).edit().putFloat(KEY_RATE, clamped).apply()
+        runCatching { tts?.setSpeechRate(clamped) }
+    }
+
+    fun shutdown() {
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
+        boundEngine = null
+        ready = false
+    }
+
+    /** Every text-to-speech engine installed on the phone, as package to label. */
+    fun engines(context: Context): List<Pair<String, String>> {
+        val intent = android.content.Intent("android.intent.action.TTS_SERVICE")
+        val manager = context.packageManager
+        val found = runCatching { manager.queryIntentServices(intent, 0) }.getOrDefault(emptyList())
+        return found.mapNotNull { info ->
+            val pkg = info.serviceInfo?.packageName ?: return@mapNotNull null
+            val label = runCatching { manager.getApplicationLabel(manager.getApplicationInfo(pkg, 0)).toString() }
+                .getOrDefault(pkg)
+            pkg to label
+        }.distinctBy { it.first }
+    }
+
+    /** The voices of one engine, Arabic first. Needs a live engine, so it is done on demand. */
+    fun voices(context: Context, packageName: String): List<android.speech.tts.Voice> {
+        val instance = runCatching { TextToSpeech(context.applicationContext, null, packageName) }.getOrNull() ?: return emptyList()
+        val list: List<android.speech.tts.Voice> = runCatching { instance.voices?.toList() ?: emptyList<android.speech.tts.Voice>() }
+            .getOrDefault(emptyList())
+        runCatching { instance.shutdown() }
+        return list.filter { it.locale.language == "ar" }.sortedBy { it.name } + list.filter { it.locale.language != "ar" }
+    }
+
     fun start(context: Context) {
+        if (tts != null) return
+        val chosen = engine(context)
+        boundEngine = chosen
+        val listener = TextToSpeech.OnInitListener { status ->
+            ready = status == TextToSpeech.SUCCESS
+            val instance = tts
+            if (instance != null) {
+                val wanted = voice(context)
+                val applied = wanted != null && runCatching {
+                    instance.voice = instance.voices?.firstOrNull { it.name == wanted }
+                }.isSuccess && instance.voice?.name == wanted
+                if (!applied) {
+                    runCatching { instance.language = Locale("ar") }
+                }
+                runCatching { instance.setSpeechRate(rate(context)) }
+                runCatching {
+                    instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) { speaking = true }
+                        override fun onDone(utteranceId: String?) { speaking = false }
+                        @Deprecated("older API")
+                        override fun onError(utteranceId: String?) { speaking = false }
+                        override fun onError(utteranceId: String?, errorCode: Int) { speaking = false }
+                    })
+                }
+                if (!ready && chosen != null) {
+                    // The chosen engine did not come up: go back to the default and say so.
+                    Trace.event(context, "voice: engine failed " + chosen)
+                    tts = null
+                    boundEngine = null
+                    startDefault(context)
+                    say(context, "تعذّر تشغيل الصوت المختار. أعدتُ الصوت الافتراضي.")
+                }
+            }
+        }
+        tts = if (chosen != null) TextToSpeech(context.applicationContext, listener, chosen) else TextToSpeech(context.applicationContext, listener)
+    }
+
+    private fun startDefault(context: Context) {
         if (tts != null) return
         tts = TextToSpeech(context.applicationContext) { status ->
             ready = status == TextToSpeech.SUCCESS
@@ -176,7 +282,20 @@ object Speak {
         Trace.mark(context, "speak: " + text.take(40))
         runCatching {
             if (tts == null) start(context)
+            runCatching { tts?.setSpeechRate(rate(context)) }
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nawal-" + System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * A short number for a download in progress. It waits its turn: if a description is being
+     * spoken, the number is dropped rather than cutting it off.
+     */
+    fun progress(context: Context, text: String) {
+        if (speaking) return
+        runCatching {
+            if (tts == null) start(context)
+            tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "nawal-p-" + System.currentTimeMillis())
         }
     }
 }
@@ -186,6 +305,29 @@ object Net {
     private const val BASE = "https://nawal-proxy.hasanbelal2000.workers.dev"
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder().build()
+
+    /** What the server says is left today, in its own numbers. Null when it cannot be read. */
+    fun quota(context: Context): Triple<Int, Int, Int>? {
+        val token = Trace.token(context) ?: return null
+        val request = Request.Builder()
+            .url(BASE + "/nawal/quota")
+            .header("Authorization", "Bearer " + token)
+            .header("x-device-id", deviceId(context))
+            .get()
+            .build()
+        return runCatching {
+            client.newCall(request).execute().use { response ->
+                if (response.code !in 200..299) return null
+                val text = response.body?.string().orEmpty()
+                val json = JSONObject(text)
+                Triple(json.optInt("remaining"), json.optInt("limit"), json.optInt("used"))
+            }
+        }.getOrNull()
+    }
+
+    /** The HTTP code of the last describe, so the caller can tell "no quota" from "no network". */
+    @Volatile var lastCode: Int = 0
+        private set
 
     fun describe(context: Context, jpeg: ByteArray, mode: String = "describe"): String {
         val token = Trace.token(context) ?: return ""
@@ -204,6 +346,7 @@ object Net {
         return runCatching {
             client.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
+                lastCode = response.code
                 Trace.mark(
                     context,
                     "worker: code=" + response.code + " bytes=" + text.length +

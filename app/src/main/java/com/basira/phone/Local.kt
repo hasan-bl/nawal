@@ -30,11 +30,15 @@ object Local {
         "https://hf-mirror.com/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
     )
 
+    // The model answers in English and the app translates; the instruction therefore says what a
+    // description is and, just as important, what it is not: no preamble, nothing about the
+    // photograph, the camera or the image itself.
     private const val SYSTEM_AR =
-        "تصف المشاهد لشخص كفيف بجملة واحدة قصيرة، واذكر الجهة. بلا مقدمة. " +
-            "بكلمات عربية شائعة فقط: بلا أسماء ماركات غير مؤكدة، وبلا رموز أو أرقام طرازات."
+        "You describe the scene in one short sentence for a blind person. Say what the thing is and " +
+            "where it is. No preamble, no opening phrase, no mention of a photo, an image, a camera, " +
+            "resolution, quality or taking a picture. Plain everyday words, no brand names."
     private const val PROMPT_SHORT = "صف ما تراه بجملة واحدة قصيرة، واذكر الجهة."
-    private const val MAX_TOKENS = 128
+    private const val MAX_TOKENS = 40
 
     private var engine: Engine? = null
     private var loadedPath: String? = null
