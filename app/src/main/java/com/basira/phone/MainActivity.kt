@@ -179,12 +179,13 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: local-toggle " + on)
                     Local.setEnabled(context, on)
                     if (on) {
-                        val ready = Local.ready(context) && Translation.isReady(context)
-                        if (ready) {
-                            status = "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية."
-                        } else {
-                            status = Translation.NEEDS_DOWNLOAD
-                            screen = "downloads"
+                        val modelReady = Local.ready(context)
+                        status = if (modelReady) "الوصف على الجهاز صار مفتوحاً. بلا إنترنت، وبالعربية."
+                        else "الوصف على الجهاز يحتاج نموذج الوصف. افتح التنزيلات ونزّله."
+                        if (!modelReady) screen = "downloads"
+                        // The translator fetches itself the first time the camera opens; no gate here.
+                        if (modelReady && !Translation.isReady(context)) {
+                            lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
                         }
                     } else {
                         status = "الوصف على الجهاز مغلق. الوصف الآن من الخادم."
@@ -728,7 +729,7 @@ class MainActivity : ComponentActivity() {
                     Trace.mark(this, "open-camera: bound")
                     // Warm what the first description will need, so the wait happens here and not
                     // in front of him with the camera pointed at something.
-                    if (Local.enabled(this) && Local.ready(this) && Translation.isReady(this)) {
+                    if (Local.enabled(this) && Local.ready(this)) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val started = System.currentTimeMillis()
                             runCatching { Local.load(this@MainActivity) }
@@ -827,7 +828,28 @@ class MainActivity : ComponentActivity() {
     private suspend fun answer(bytes: ByteArray): String {
         var text = ""
         if (Local.enabled(this)) {
-            if (Local.ready(this) && Translation.isReady(this)) {
+            // Never gate the work that makes the translator ready on it being ready already.
+            if (!Local.ready(this)) {
+                frameStage = "files"
+                frameError = "scene model missing"
+                reportFrame()
+                status = "الوصف على الجهاز يحتاج نموذج الوصف. افتح التنزيلات ونزّله."
+                spoken = status
+                return ""
+            }
+            if (!Translation.isReady(this)) {
+                val prepared = withContext(Dispatchers.IO) { Translation.prepare(this@MainActivity) }
+                Trace.event(this@MainActivity, "describe: translator prepare ok=" + prepared)
+                if (!prepared) {
+                    frameStage = "translate"
+                    frameError = "translator not ready: " + (Translation.lastError ?: "unknown")
+                    reportFrame()
+                    status = Translation.NEEDS_DOWNLOAD
+                    spoken = status
+                    return ""
+                }
+            }
+            if (true) {
                 Trace.mark(this, "describe: local path")
                 val modelStartedAt = System.currentTimeMillis()
                 var rawEnglish = withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
