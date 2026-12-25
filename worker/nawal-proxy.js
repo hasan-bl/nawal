@@ -146,39 +146,67 @@ export default {
     const attempts = [];
     const remaining = () => TOTAL_MS - (Date.now() - started);
 
+    const keys = apiKeys(env);
+    if (!keys.length) return spoken("لا يوجد مفتاح مهيأ للخدمة.");
+    const ids = [];
+    for (const key of keys) ids.push(await keyId(key));
+    const cooled = await activeCooldowns(env);
+
+    // Model first (the best one wins when it is free), then API version, then key. A pair that
+    // answers quota or rate limit sits out until its window resets; the next key carries on, so
+    // one description still succeeds while any pair is available.
     for (const model of MODELS) {
-      let busy = false;
+      let usable = false;
+      for (let k = 0; k < keys.length; k += 1) {
+        if (!cooled.has(ids[k] + "|" + model)) { usable = true; break; }
+      }
+      if (!usable) {
+        attempts.push({ model, version: "-", key: 0, status: 0, detail: "every key cooling down" });
+        continue;
+      }
       for (const version of API_VERSIONS) {
         if (remaining() < 1_500) break;
-        const budget = Math.min(PER_MODEL_MS, remaining());
-        const attempt = await callGemini(env, version, model, payload, budget);
-        if (attempt.ok) {
-          return finish(env, gate, day, attempt, model);
-        }
-        attempts.push({ model, version, status: attempt.status, detail: attempt.detail });
-
-        // A wrong key or a refused project is not fixed by another model: report everything now.
-        if (attempt.status === 400 || attempt.status === 401 || attempt.status === 403) {
-          return spoken(`رفض من ${attempt.model} رمز ${attempt.status}: ${attempt.detail}`);
-        }
-        // Busy or rate limited: one more try on this same model, then move on.
-        if (attempt.status === 429 || attempt.status >= 500) {
-          busy = true;
-          if (remaining() > 2_000) {
-            await sleep(RETRY_DELAY_MS);
-            const again = await callGemini(env, version, model, payload, Math.min(PER_MODEL_MS, remaining()));
-            if (again.ok) {
-              return finish(env, gate, day, again, model);
-            }
-            attempts.push({ model, version, status: again.status, detail: again.detail });
+        for (let k = 0; k < keys.length; k += 1) {
+          if (remaining() < 1_500) break;
+          if (cooled.has(ids[k] + "|" + model)) continue;
+          const budget = Math.min(PER_MODEL_MS, remaining());
+          const attempt = await callGemini(env, version, keys[k], model, payload, budget);
+          if (attempt.ok) {
+            return finish(env, gate, day, attempt, model);
           }
-          break; // v1 would say the same thing as v1beta when the model is busy
+          attempts.push({ model, version, key: k + 1, status: attempt.status, detail: attempt.detail });
+
+          // A malformed request is our fault, not the key's: report it now.
+          if (attempt.status === 400) {
+            return spoken(`رفض من ${model} رمز ${attempt.status}: ${attempt.detail}`);
+          }
+          // A key refused outright sits out an hour; the next key may still work.
+          if (attempt.status === 401 || attempt.status === 403) {
+            cooled.add(ids[k] + "|" + model);
+            await coolDown(env, ids[k], model, new Date(Date.now() + 3_600_000).toISOString(), "key rejected " + attempt.status);
+            continue;
+          }
+          // Out of quota for this pair: cool it until its window resets, then try the next key.
+          if (attempt.status === 429) {
+            cooled.add(ids[k] + "|" + model);
+            await coolDown(env, ids[k], model, coolUntil(attempt.detail), "quota " + attempt.status);
+            continue;
+          }
+          // Busy rather than missing: one more try on the same pair, then the next key.
+          if (attempt.status >= 500) {
+            if (remaining() > 2_000) {
+              await sleep(RETRY_DELAY_MS);
+              const again = await callGemini(env, version, keys[k], model, payload, Math.min(PER_MODEL_MS, remaining()));
+              if (again.ok) {
+                return finish(env, gate, day, again, model);
+              }
+              attempts.push({ model, version, key: k + 1, status: again.status, detail: again.detail });
+            }
+            continue;
+          }
+          // 404: this version does not have the model; the next version may, then the next model.
+          if (attempt.status === 404) break;
         }
-        // 404: this version does not have the model, so try the next version, then the next model.
-      }
-      if (busy) {
-        // The service was busy rather than the model missing; the next model may well answer.
-        continue;
       }
     }
 
@@ -188,7 +216,74 @@ export default {
   },
 };
 
-async function callGemini(env, version, model, payload, budgetMs) {
+/** Every configured Gemini key, in order and deduplicated. One secret may hold several, one per line. */
+function apiKeys(env) {
+  const sources = [env.GEMINI_API_KEY, env.GEMINI_API_KEYS];
+  for (let i = 1; i <= 8; i += 1) sources.push(env["GEMINI_API_KEY_" + i]);
+  const keys = [];
+  for (const source of sources) {
+    if (!source) continue;
+    for (const part of String(source).split(/[\s,]+/)) {
+      const key = part.trim();
+      if (key && !keys.includes(key)) keys.push(key);
+    }
+  }
+  return keys;
+}
+
+/** A short stable id for a key, so a cooldown row never holds the secret itself. */
+async function keyId(key) {
+  return (await sha256Hex(key)).slice(0, 12);
+}
+
+async function activeCooldowns(env) {
+  const cooled = new Set();
+  if (!env.DB) return cooled;
+  try {
+    const rows = await env.DB.prepare("SELECT key_id, model FROM key_cooldown WHERE until_ts > ?")
+      .bind(new Date().toISOString())
+      .all();
+    for (const row of rows.results || []) cooled.add(row.key_id + "|" + row.model);
+  } catch (error) {
+    // a missing table must never stop a description
+  }
+  return cooled;
+}
+
+async function coolDown(env, id, model, until, reason) {
+  if (!env.DB) return;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO key_cooldown (key_id, model, until_ts, reason) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(key_id, model) DO UPDATE SET until_ts = excluded.until_ts, reason = excluded.reason",
+    ).bind(id, model, until, String(reason || "").slice(0, 120)).run();
+  } catch (error) {
+    // cooldown is best effort
+  }
+}
+
+/** How long a pair should sit out after a 429: a daily quota waits for midnight Pacific. */
+function coolUntil(detail) {
+  const text = String(detail || "");
+  const now = Date.now();
+  if (/PerDay|per day|daily/i.test(text)) {
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles",
+      hour12: false,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    const parts = {};
+    for (const part of fmt.formatToParts(new Date(now))) parts[part.type] = part.value;
+    const elapsed = ((Number(parts.hour) % 24) * 3600 + Number(parts.minute) * 60 + Number(parts.second)) * 1000;
+    return new Date(now + (86_400_000 - elapsed) + 60_000).toISOString();
+  }
+  const match = text.match(/"retryDelay"\s*:\s*"(\d+)s"/);
+  const seconds = match ? Number(match[1]) : 60;
+  return new Date(now + Math.max(5, seconds) * 1000).toISOString();
+}
+
+async function callGemini(env, version, key, model, payload, budgetMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1_000, budgetMs));
   try {
@@ -198,7 +293,7 @@ async function callGemini(env, version, model, payload, budgetMs) {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-goog-api-key": env.GEMINI_API_KEY,
+          "x-goog-api-key": key,
         },
         body: payload,
         signal: controller.signal,
