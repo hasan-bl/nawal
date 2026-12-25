@@ -77,12 +77,13 @@ object Local {
         visionOnCpu = true,
     )
 
-    val MODELS = listOf(ACCURATE, FAST)
+    // One model now: the 450. The 500 stays defined only so it can be found and deleted.
+    val MODELS = listOf(FAST)
 
     /** Which model he chose. The accurate one is the default and the fallback. */
     fun current(context: Context): Model {
-        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "500")
-        return MODELS.firstOrNull { it.id == id } ?: ACCURATE
+        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "450")
+        return MODELS.firstOrNull { it.id == id } ?: FAST
     }
 
     fun setCurrent(context: Context, model: Model) {
@@ -176,6 +177,26 @@ object Local {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Deletes the old 500M file, but only when the 450M is on the phone and whole: he must never
+     * be left with no model because we tidied up too early. Returns the bytes freed.
+     */
+    fun purgeOldModel(context: Context): Long {
+        if (!ready(context, FAST)) return 0L
+        var freed = 0L
+        listOf(ACCURATE.file, ACCURATE.file + ".part").forEach { name ->
+            val file = File(dir(context), name)
+            if (file.isFile) {
+                val size = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    freed += size
+                    Trace.event(context, "model: deleted old " + name + " freed=" + size)
+                }
+            }
+        }
+        return freed
     }
 
     /** Which backend the loaded engine is actually running on: "gpu", "cpu" or "". */

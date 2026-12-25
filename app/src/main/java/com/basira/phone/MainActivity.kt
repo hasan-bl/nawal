@@ -134,6 +134,8 @@ class MainActivity : ComponentActivity() {
         val context = LocalContext.current
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
+            val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }
+            if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             localOn = Local.enabled(context)
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getInt("interval", 6)
@@ -284,22 +286,6 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("الحصة", fontSize = 18.sp) }
-            Button(
-                onClick = {
-                    val current = Local.current(context)
-                    val next = if (current.id == Local.ACCURATE.id) Local.FAST else Local.ACCURATE
-                    if (!Local.ready(context, next)) {
-                        Local.setCurrent(context, next)
-                        status = "نموذج " + next.label + " يحتاج تنزيلاً، " + (next.size / (1024 * 1024)) + " ميغا. افتح التنزيلات."
-                        screen = "downloads"
-                    } else {
-                        Local.setCurrent(context, next)
-                        status = "النموذج الآن: " + next.label
-                    }
-                    Trace.event(context, "press: model " + next.id)
-                },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("النموذج: " + Local.current(context).label, fontSize = 18.sp) }
             Button(
                 onClick = {
                     val detailed = !Local.detailed(context)

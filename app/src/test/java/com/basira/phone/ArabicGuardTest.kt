@@ -135,44 +135,43 @@ class ArabicGuardTest {
     }
 
     @Test
-    fun halfASentenceIsNotSpoken() {
-        val bad = listOf(
-            "الوصف الرئيسي للصورة:",
-            "في الصورة",
-            "قماش أسود",
-            "قماش أسود على",
-            "الصورة الرئيسية",
-            "...",
-            "قماش قماش قماش",
-        )
+    fun theGateOnlyRejectsTheAppsOwnWords() {
+        // What the gate may still reject: nothing, or the app's own interface read back.
+        val bad = listOf("الوصف الرئيسي للصورة:", "في الصورة", "...", "التقط الصورة", "السجل", "take photo")
         bad.forEach { sample ->
             val arabic = Arabic.cleanArabic(sample)
-            println("TRACE AR-BAD '" + sample + "' -> '" + arabic + "' speaks=" + Arabic.speaksArabic(arabic))
+            println("TRACE GATE-BAD '" + sample + "' -> '" + arabic + "' speaks=" + Arabic.speaksArabic(arabic))
             assertFalse("should not be spoken: " + sample, Arabic.speaksArabic(arabic))
+        }
+        // What it must never reject again: a real description, however short or cut short.
+        val good = listOf(
+            "نافذة بيضاء على الجدار",
+            "قماش أسود",
+            "قماش أسود على",
+            "جدار أبيض قرب النافذة",
+        )
+        good.forEach { sample ->
+            val arabic = Arabic.cleanArabic(sample)
+            println("TRACE GATE-GOOD '" + sample + "' -> '" + arabic + "' speaks=" + Arabic.speaksArabic(arabic))
+            assertTrue("must be spoken: " + sample, Arabic.speaksArabic(arabic))
+        }
+        val english = listOf("A white window on the wall.", "A white windo", "A grey wall.")
+        english.forEach { sample ->
+            println("TRACE GATE-EN '" + sample + "' usable=" + Arabic.usable(sample))
+            assertTrue("must pass the English gate: " + sample, Arabic.usable(sample))
         }
     }
 
     @Test
-    fun anEchoOfTheInstructionIsNotADescription() {
-        val echoes = listOf(
-            "صف ما تراه بجملة واحدة قصيرة، واذكر الجهة.",
-            "صف ما تراه بجملة واحدة قصيرة، واذكر الج",
-            "صف ما أمام المستخدم بالعربية في جملة أو جملتين قصيرتين، واذكر الجهة.",
-            "You describe the scene in one short sentence for a blind person.",
-            "اذكر الجهة والمسافة والتفاصيل المهمة.",
-        )
-        echoes.forEach { sample ->
-            println("TRACE ECHO '" + sample + "' echo=" + Arabic.echoesInstruction(sample))
-            assertTrue("should be an echo: " + sample, Arabic.echoesInstruction(sample))
-        }
-        val real = listOf(
-            "قماش أسود مع أنماط ذهبية على الطاولة أمامك",
-            "كرسي خشبي على يمينك قرب جدار أبيض",
-            "A wooden chair in front of you.",
-        )
-        real.forEach { sample ->
-            println("TRACE ECHO-OK '" + sample + "' echo=" + Arabic.echoesInstruction(sample))
-            assertFalse("not an echo: " + sample, Arabic.echoesInstruction(sample))
+    fun theAppsButtonsAreRecognisedAsEcho() {
+        listOf("التقط الصورة", "أصف الصورة", "صف باستمرار", "السجل", "التنزيلات", "التحديث", "رجوع")
+            .forEach { sample ->
+                println("TRACE UI '" + sample + "' echo=" + Arabic.isAppEcho(sample))
+                assertTrue("should be an app echo: " + sample, Arabic.isAppEcho(sample))
+            }
+        listOf("نافذة بيضاء على الجدار", "A white window on the wall.").forEach { sample ->
+            println("TRACE UI-OK '" + sample + "' echo=" + Arabic.isAppEcho(sample))
+            assertFalse("not an app echo: " + sample, Arabic.isAppEcho(sample))
         }
     }
 

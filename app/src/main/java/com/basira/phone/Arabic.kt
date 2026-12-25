@@ -261,12 +261,14 @@ object Arabic {
 
     /** True when what is left is a description worth translating. */
     fun usable(english: String): Boolean {
-        val words = english.split(Regex("[^\\p{L}]+")).filter { it.length > 1 }
-        if (words.size < 3) return false
-        if (Regex("(.)\\1{3,}").containsMatchIn(english)) return false
-        if (latinShare(english) < 0.5) return false
+        val text = english.trim()
+        if (text.isEmpty()) return false
+        if (text.none { it.isLetter() }) return false
+        if (isAppEcho(text)) return false
+        if (echoesInstruction(text)) return false
+        if (Regex("(.)\\1{3,}").containsMatchIn(text)) return false
+        val lower = text.split(Regex("[^\\p{L}]+")).filter { it.isNotBlank() }.map { it.lowercase() }
         var run = 1
-        val lower = words.map { it.lowercase() }
         for (index in 1 until lower.size) {
             if (lower[index] == lower[index - 1]) {
                 run++
@@ -274,6 +276,35 @@ object Arabic {
             } else run = 1
         }
         return true
+    }
+
+    /** The app's own buttons and labels, in the words the model might hand back. */
+    private val UI_WORDS = setOf(
+        "التقط", "الصورة", "اصف", "أصف", "صف", "ما", "أمامي", "باستمرار", "أوقف", "الوصف",
+        "المستمر", "السجل", "التنزيلات", "الصوت", "الحصة", "التحديث", "رجوع", "الكاميرا", "جاهزة",
+        "نزل", "النموذج", "المترجم", "دقة", "قياس", "سرعة", "مفصل", "قصير", "فلاش", "الكاميرا",
+        "take", "photo", "describe", "stop", "log", "downloads", "voice", "quota", "update",
+        "back", "camera", "ready", "settings", "model", "translator", "edge", "measure", "speed",
+        "detailed", "short", "flash",
+    )
+
+    /**
+     * True when the answer is the app's own interface read back: a button, a label, a status line.
+     * That is the one thing the gate still rejects, because it describes the app and not the scene.
+     */
+    fun isAppEcho(text: String): Boolean {
+        val norm = normalizeArabic(text)
+        if (norm.isBlank()) return false
+        val uiPhrases = listOf(
+            "التقط الصورة", "اصف الصورة", "صف ما امامي", "صف باستمرار", "اوقف الوصف المستمر",
+            "السجل", "التنزيلات", "الصوت", "الحصة", "التحديث", "رجوع", "الكاميرا جاهزة",
+            "دقة الصورة", "قياس سرعة النموذج", "الوصف قصير", "الوصف مفصل",
+        ).map { normalizeArabic(it) }
+        if (uiPhrases.any { norm == it || (it.length >= 6 && norm.startsWith(it)) }) return true
+        val words = norm.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 8) return false
+        val ui = words.count { it in UI_WORDS }
+        return ui == words.size
     }
 
     fun garbage(english: String): String {
@@ -432,15 +463,11 @@ object Arabic {
         val working = text.trim()
         if (working.isEmpty()) return false
         if (working.none { it.isLetter() }) return false
-        val letters = working.count { it in ARABIC_LETTERS }
-        if (letters < 8) return false
-        if (latinShare(working) > 0.4) return false
+        if (isAppEcho(working)) return false
+        if (echoesInstruction(working)) return false
         if (Regex("(.)\\1{3,}").containsMatchIn(working)) return false
         val words = working.split(Regex("[\\s\\p{P}]+")).filter { it.isNotBlank() }
-        if (words.size < 3) return false
-        val meaningful = words.filter { it !in ARABIC_STOP && it.length >= 2 }
-        if (meaningful.size < 3) return false
-        if (words.last() in ARABIC_STOP) return false
+        if (words.isEmpty()) return false
         var run = 1
         for (index in 1 until words.size) {
             if (words[index] == words[index - 1]) {
@@ -469,13 +496,13 @@ object Arabic {
 
     /** Phrases from our own instruction that must never be spoken back to him. */
     private val INSTRUCTION_MARKERS = listOf(
-        "صف ما تراه", "صف ما تري", "صف ما امام", "اذكر الجهه", "جمله واحده", "جملتين", "بجمله قصيره",
-        "اذكر المسافه", "التفاصيل المهمه", "صف ما امام المستخدم",
+        "صف ما تراه", "صف ما تري", "صف ما امام", "اذكر الجهه", "جمله واحده", "جملتين",
+        "بجمله قصيره", "اذكر المسافه", "التفاصيل المهمه", "صف ما امام المستخدم",
     )
 
     private val ENGLISH_INSTRUCTION_MARKERS = listOf(
         "you describe the scene", "describe the scene in one short sentence", "no preamble",
-        "for a blind person", "plain everyday words",
+        "for a blind person", "plain everyday words", "you describe what is in front",
     )
 
     /**
