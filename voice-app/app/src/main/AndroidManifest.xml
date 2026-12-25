@@ -11,6 +11,9 @@
         <intent>
             <action android:name="android.settings.ACCESSIBILITY_SETTINGS" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application
@@ -35,7 +38,14 @@
             android:permission="android.permission.BIND_TTS_SERVICE">
             <intent-filter>
                 <action android:name="android.intent.action.TTS_SERVICE" />
+                <!-- Without DEFAULT, a queryIntentServices made with MATCH_DEFAULT_ONLY (which is
+                     how the engine list is built) does not return the service at all. -->
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+
+            <meta-data
+                android:name="android.speech.tts"
+                android:resource="@xml/tts_engine" />
         </service>
     </application>
 </manifest>

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -18,6 +19,7 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var percent: TextView
     private lateinit var download: Button
+    private lateinit var diagnose: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,12 +58,72 @@ class MainActivity : Activity() {
         layout.addView(status)
         layout.addView(progress)
         layout.addView(percent)
+        diagnose = TextView(this).apply {
+            textSize = 16f
+            setPadding(0, 24, 0, 0)
+        }
+        val diagnoseButton = Button(this).apply {
+            text = "تشخيص"
+            textSize = 18f
+            setOnClickListener { runDiagnostics() }
+        }
         layout.addView(download)
         layout.addView(openSettings)
+        layout.addView(diagnoseButton)
+        layout.addView(diagnose)
         layout.addView(hint)
         setContentView(layout)
         refresh()
+        runDiagnostics()
     }
+
+    /**
+     * Says, on screen and in words a screen reader can read, whether Android can see this engine.
+     * It answers the only question that matters when the engine does not appear: is it invisible to
+     * the system, or visible and failing to speak?
+     */
+    private fun runDiagnostics() {
+        val report = StringBuilder()
+        report.append("١) الخدمة كما يراها هذا التطبيق:\n")
+        val services = runCatching {
+            packageManager.queryIntentServices(
+                Intent("android.intent.action.TTS_SERVICE"),
+                0,
+            )
+        }.getOrElse { emptyList() }
+        report.append("عدد خدمات TTS على الجهاز: ").append(services.size).append("\n")
+        services.forEach { info ->
+            report.append("• ").append(info.serviceInfo?.packageName).append(" / ")
+                .append(info.serviceInfo?.name).append("\n")
+        }
+        val mine = services.any { it.serviceInfo?.packageName == packageName }
+        report.append(if (mine) "خدمتنا ظاهرة في هذا الفحص.\n" else "خدمتنا غير ظاهرة في هذا الفحص.\n")
+
+        report.append("\n٢) المحركات التي يراها النظام:\n")
+        val engines = runCatching { TextToSpeech(this, null, "com.basira.voice").engines }.getOrNull()
+        if (engines == null) {
+            report.append("تعذّر قراءة قائمة المحركات.\n")
+        } else {
+            engines.forEach { engine ->
+                report.append("• ").append(engine.name).append(" — ").append(engine.label).append("\n")
+            }
+        }
+
+        report.append("\n٣) تهيئة محركنا مباشرة:\n")
+        val status = TextToSpeech(this) { code ->
+            val text = if (code == TextToSpeech.SUCCESS) "نجحت التهيئة" else "فشلت التهيئة، الرمز " + code
+            runOnUiThread { diagnose.text = diagnose.text.toString() + "النتيجة: " + text + "\n" + lastEngineError() }
+        }
+        runCatching { status.setEngineByPackageName("com.basira.voice") }
+        report.append("طُلب من النظام تهيئة محركنا الآن. النتيجة تظهر في السطر التالي.\n")
+
+        report.append("\n٤) آخر خطأ داخل المحرك:\n").append(lastEngineError()).append("\n")
+        report.append("\n٥) الصوت على التخزين: ").append(if (ModelStore.ready(this)) "جاهز" else "غير جاهز")
+            .append("، ").append(ModelStore.partial(this) / (1024 * 1024)).append(" ميغا جزئية\n")
+        diagnose.text = report.toString()
+    }
+
+    private fun lastEngineError(): String = VoiceEngine.lastError.ifBlank { "لا خطأ مسجّل" }
 
     /**
      * Opens the screen where the preferred speech engine is chosen. The assistant settings are

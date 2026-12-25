@@ -24,7 +24,11 @@ class VoiceEngine : TextToSpeechService() {
 
     override fun onCreate() {
         super.onCreate()
-        Thread { runCatching { load(DEFAULT_SCALE) } }.start()
+        Thread {
+            runCatching { load(DEFAULT_SCALE) }.onFailure { failure ->
+                lastError = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(120)
+            }
+        }.start()
     }
 
     override fun onDestroy() {
@@ -112,7 +116,10 @@ class VoiceEngine : TextToSpeechService() {
         tts?.let { if (loadedScale == scale) return it }
         tts?.let { runCatching { it.free() } }
         tts = null
-        if (!ModelStore.ready(this)) return null
+        if (!ModelStore.ready(this)) {
+            lastError = "النموذج غير موجود على التخزين"
+            return null
+        }
         val built = runCatching {
             OfflineTts(
                 config = OfflineTtsConfig(
@@ -128,7 +135,10 @@ class VoiceEngine : TextToSpeechService() {
                     ),
                 ),
             )
-        }.getOrNull()
+        }.getOrElse { failure ->
+            lastError = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(120)
+            null
+        }
         if (built != null) {
             tts = built
             loadedScale = scale
@@ -136,7 +146,11 @@ class VoiceEngine : TextToSpeechService() {
         return built
     }
 
-    private companion object {
+    companion object {
         const val DEFAULT_SCALE = 0.35f
+
+        /** The last thing that went wrong, in words, for the diagnostics screen. */
+        @Volatile
+        var lastError: String = ""
     }
 }
