@@ -190,6 +190,7 @@ export default {
           if (attempt.status === 429) {
             cooled.add(ids[k] + "|" + model);
             await coolDown(env, ids[k], model, coolUntil(attempt.detail), "quota " + attempt.status);
+            await recordModelLimit(env, model, attempt.detail);
             continue;
           }
           // Busy rather than missing: one more try on the same pair, then the next key.
@@ -259,6 +260,59 @@ async function coolDown(env, id, model, until, reason) {
     ).bind(id, model, until, String(reason || "").slice(0, 120)).run();
   } catch (error) {
     // cooldown is best effort
+  }
+}
+
+/** Google resets its daily quota at midnight Pacific, so that is the day a measurement belongs to. */
+function pacificDay(date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(date);
+}
+
+/** One row per model per Pacific day: successes counted, and where the wall actually was. */
+async function recordModelOk(env, model) {
+  if (!env.DB) return;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO model_daily (day, model, ok) VALUES (?, ?, 1) " +
+        "ON CONFLICT(day, model) DO UPDATE SET ok = ok + 1",
+    ).bind(pacificDay(new Date()), model).run();
+  } catch (error) {
+    // measuring must never fail a description
+  }
+}
+
+/** A daily 429 is the only honest boundary; a per-minute one says nothing about the day. */
+async function recordModelLimit(env, model, detail) {
+  if (!env.DB) return;
+  const text = String(detail || "");
+  if (!/PerDay|per day|daily/i.test(text)) return;
+  try {
+    const now = new Date().toISOString();
+    const quoted = text.match(/"quotaValue"\s*:\s*"(\d+)"/);
+    await env.DB.prepare(
+      "INSERT INTO model_daily (day, model, ok, first_429_at, last_429_at, quota_value) VALUES (?, ?, 0, ?, ?, ?) " +
+        "ON CONFLICT(day, model) DO UPDATE SET " +
+        "first_429_at = COALESCE(first_429_at, excluded.first_429_at), " +
+        "last_429_at = excluded.last_429_at, " +
+        "quota_value = COALESCE(excluded.quota_value, quota_value)",
+    ).bind(pacificDay(new Date()), model, now, now, quoted ? quoted[1] : null).run();
+  } catch (error) {
+    // measuring must never fail a description
+  }
+}
+
+async function modelDayRows(env) {
+  if (!env.DB) return [];
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT model, ok, first_429_at, last_429_at, quota_value FROM model_daily WHERE day = ? ORDER BY model",
+    ).bind(pacificDay(new Date())).all();
+    return rows.results || [];
+  } catch (error) {
+    return [];
   }
 }
 
@@ -491,6 +545,7 @@ async function takeQuota(env, deviceId, limit, day) {
 }
 
 async function finish(env, gate, day, attempt, model) {
+  await recordModelOk(env, model);
   try {
     const usage = (attempt && attempt.usage) || {};
     const tin = Number(usage.promptTokenCount || 0);
@@ -574,12 +629,22 @@ async function serveQuota(request, env) {
     .bind(day, device.deviceId).first();
   const used = row ? Number(row.used) : 0;
   const resets = secondsToMidnight(new Date());
+  const left = Math.max(0, device.limit - used);
+  const measured = await modelDayRows(env);
   return json({
     limit: device.limit,
     used,
-    remaining: Math.max(0, device.limit - used),
+    remaining: left,
     resetsInSeconds: resets,
-    text: `بقي لك ${Math.max(0, device.limit - used)} من ${device.limit}. بتتجدد بعد ${arabicWait(resets)}.`,
+    // What Google actually allowed today, model by model: successes counted here, and the
+    // value it named when it first said no. Empty until a wall is hit.
+    measured: measured.map((row) => ({
+      model: row.model,
+      ok: Number(row.ok) || 0,
+      first429At: row.first_429_at || null,
+      quotaValue: row.quota_value || null,
+    })),
+    text: `بقي لك ${left} من ${device.limit} عندنا. هذا سقفك في التطبيق، لا حدّ الخدمة. بتتجدد بعد ${arabicWait(resets)}.`,
   }, 200);
 }
 
