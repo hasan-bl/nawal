@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
     private var localOn by mutableStateOf(false)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
-    private var intervalSec by mutableStateOf(3)
+    private var intervalSec by mutableStateOf(6)
     private var camera: androidx.camera.core.Camera? = null
     private var hasTorch by mutableStateOf(false)
     private var torchOn by mutableStateOf(false)
@@ -202,7 +202,8 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     // 2, 3, 5, 10 seconds: the label always carries the rate in pictures a minute.
-                    val next = when (intervalSec) { 2 -> 3; 3 -> 5; 5 -> 10; else -> 2 }
+                    // A frame is about 5.6 s, so 6 is the honest floor; anything faster is a lie.
+                    val next = when (intervalSec) { 6 -> 10; 10 -> 15; else -> 6 }
                     intervalSec = next
                     context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                         .edit().putInt("interval", next).apply()
@@ -211,6 +212,20 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val current = Photo.edge(context).toString()
+                    val next = when (current) { "256" -> "320"; "320" -> "384"; "384" -> "640"; "640" -> "1024"; else -> "256" }
+                    Photo.setEdge(context, next)
+                    Trace.event(context, "press: edge " + next)
+                    status = "دقة الصورة: " + next + " بكسل"
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp) }
+            Button(
+                onClick = { measurePrefill(context) },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("قياس سرعة النموذج", fontSize = 18.sp) }
             if (hasTorch) {
                 Button(
                     onClick = {
@@ -419,6 +434,41 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
+
+    /** One frame, described at 256, 320 and 384: the first-token ms for each goes to the trace. */
+    private fun measurePrefill(context: android.content.Context) {
+        status = "أقيس النموذج عند ثلاث دقائق. انتظر قليلاً."
+        lifecycleScope.launch {
+            val imageCapture = when {
+                capture != null -> capture!!
+                hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: return@launch
+                else -> {
+                    status = "أحتاج إذن الكاميرا أولاً"
+                    return@launch
+                }
+            }
+            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: run {
+                status = "تعذّر التصوير"
+                return@launch
+            }
+            val raw = withContext(Dispatchers.IO) { file.readBytes() }
+            for (edge in listOf(256, 320, 384)) {
+                val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+                val started = System.currentTimeMillis()
+                val answer = withContext(Dispatchers.IO) { Local.describe(context, bytes) }
+                val spent = System.currentTimeMillis() - started
+                Trace.event(
+                    context,
+                    "measure: edge=" + edge + " ms=" + spent + " bytes=" + bytes.size +
+                        " chars=" + answer.length + " echo=" + Arabic.echoesInstruction(answer),
+                )
+                status = "قياس " + edge + ": " + spent + " مللي ثانية"
+            }
+            file.delete()
+            status = "انتهى القياس. افتح السجل لتراه."
         }
     }
 

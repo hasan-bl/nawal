@@ -141,16 +141,9 @@ object Arabic {
         var openerGuard = 0
         while (openerGuard++ < 8) {
             lower = working.lowercase()
-            var hit = false
-            for (opener in PREAMBLE.sortedByDescending { it.length }) {
-                if (lower.startsWith(opener)) {
-                    working = working.substring(opener.length)
-                        .trimStart(' ', ',', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
-                    hit = true
-                    break
-                }
-            }
-            if (!hit) break
+            val cut = openerCut(lower)
+            if (cut == 0) break
+            working = working.substring(cut).trimStart(' ', ',', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
         }
         working = working.replace(Regex("\\s+"), " ")
         working = working.replace(Regex("\\s+([,.;:!?])"), "$1")
@@ -167,6 +160,24 @@ object Arabic {
         working = working.trim(' ', ',', ';', ':', '-', '\'', '"', '`', '\u2019', '\u2018')
         working = working.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return working.trim()
+    }
+
+
+    /**
+     * How much of the sentence is an opener, or 0. Matches a whole opener, and also a truncated one:
+     * when the token cap cuts the model off mid-opener ("…to the image descript") the fragment is
+     * still an opener and must go, or the strip fails and a good frame is lost.
+     */
+    private fun openerCut(lower: String): Int {
+        // The whole sentence is a truncated opener: the cap cut the model off mid-opener
+        // ("…to the image descript"). Nothing else can be salvaged, so the sentence goes.
+        for (opener in PREAMBLE.sortedByDescending { it.length }) {
+            if (opener.length >= 14 && opener.startsWith(lower) && lower.length >= 14) return lower.length
+        }
+        for (opener in PREAMBLE.sortedByDescending { it.length }) {
+            if (lower.startsWith(opener)) return opener.length
+        }
+        return 0
     }
 
     private val TRAILING_STUBS = listOf(

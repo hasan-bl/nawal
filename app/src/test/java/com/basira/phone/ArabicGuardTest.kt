@@ -193,4 +193,23 @@ class ArabicGuardTest {
         }
         assertTrue("the description survives", Arabic.usable(Arabic.cleanEnglish("Here is a text model response to the image: 'The image shows a wooden chair in front of you.'")))
     }
+
+    @Test
+    fun aTruncatedOpenerStillStrips() {
+        val cases = listOf(
+            "Here is a text model response to the image descript",
+            "Here is a text model response to the image",
+            "Here is a full sentence describing a scen",
+        )
+        cases.forEach { sample ->
+            val english = Arabic.cleanEnglish(sample)
+            println("TRACE CUT '" + sample + "' -> '" + english + "' usable=" + Arabic.usable(english))
+            assertFalse("opener survived: " + english, english.lowercase().contains("here is"))
+            assertFalse("opener survived: " + english, english.lowercase().contains("response to"))
+        }
+        val kept = Arabic.cleanEnglish("Here is a text model response to the image: The image shows a wooden chair in front of you.")
+        println("TRACE CUT-KEEP -> '" + kept + "' usable=" + Arabic.usable(kept))
+        assertTrue(kept.contains("wooden chair"))
+        assertFalse(kept.lowercase().contains("here is"))
+    }
 }

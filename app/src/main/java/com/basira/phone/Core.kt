@@ -165,9 +165,11 @@ object Photo {
     fun edge(context: Context): Int {
         val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "384")
         return when (value) {
-            "384" -> 384
+            "256" -> 256
+            "320" -> 320
+            "640" -> 640
             "1024" -> 1024
-            else -> 640
+            else -> 384
         }
     }
 
