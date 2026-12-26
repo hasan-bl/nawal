@@ -1958,7 +1958,8 @@ class MainActivity : ComponentActivity() {
         }
         if (!Arabic.speaksArabic(finalText)) {
             frameStage = "gate"
-            frameError = "arabic unusable: " + finalText.take(60)
+            frameError = "arabic unusable reason=" + (Arabic.rejectReason(finalText) ?: "unknown") +
+                ": " + finalText.take(60)
             reportFrame()
             status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
             spoken = status

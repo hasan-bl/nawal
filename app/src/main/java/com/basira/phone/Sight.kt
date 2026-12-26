@@ -53,8 +53,23 @@ object Sight {
                     "sight: cloud code=" + Net.lastCode + " len=" + cloud.length + " head=" + cloud.take(60),
                 )
                 val clean = Arabic.cleanArabic(Arabic.arabize(cloud.trim()))
-                if (Arabic.speaksArabic(clean) && !Arabic.refusal(clean)) return clean
-                Trace.event(context, "sight: cloud answer was not usable, retrying on the phone")
+                val reason = Arabic.screenRejectReason(clean)
+                if (reason == null) {
+                    Trace.event(
+                        context,
+                        "sight: cloud answer accepted lang=" +
+                            (if (Arabic.hasArabic(clean)) "ar" else "other") + " chars=" + clean.length,
+                    )
+                    return clean
+                }
+                // Only three answers are turned away now: nothing, no letters, or the model
+                // refusing the job. Anything else is the screen's own text and is spoken, so the
+                // phone's vague one-line guess never takes the place of a readable answer.
+                Trace.event(
+                    context,
+                    "sight: cloud answer rejected reason=" + reason + " chars=" + clean.length +
+                        " head=" + clean.take(40),
+                )
             } else {
                 Trace.event(context, "sight: cloud empty code=" + Net.lastCode)
             }
@@ -92,7 +107,10 @@ object Sight {
         val arabic = withContext(Dispatchers.IO) { Translation.translate(context, cleaned) }
         if (arabic.isNullOrBlank()) return "ما قدرت أترجم وصف الشاشة."
         val text = Arabic.cleanArabic(Arabic.arabize(arabic))
-        if (!Arabic.speaksArabic(text)) return "ما قدرت أصف هذه الشاشة."
+        if (!Arabic.speaksArabic(text)) {
+            Trace.event(context, "sight: phone answer rejected reason=" + (Arabic.rejectReason(text) ?: "unknown"))
+            return "ما قدرت أصف هذه الشاشة."
+        }
         // He is told which side answered, once, in the same sentence: no second utterance.
         val why = when {
             fellBack && lastCode == 429 ->

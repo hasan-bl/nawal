@@ -501,16 +501,61 @@ object Arabic {
         if (isAppEcho(working)) return false
         if (echoesInstruction(working)) return false
         if (Regex("(.)\\1{3,}").containsMatchIn(working)) return false
-        val words = working.split(Regex("[\\s\\p{P}]+")).filter { it.isNotBlank() }
+        if (repeatWords(working)) return false
+        return true
+    }
+
+    /** True when the text carries Arabic letters, whatever else is mixed into it. */
+    fun hasArabic(text: String): Boolean = text.any { it in '\u0600'..'\u06FF' }
+
+    /** True when one word comes three times in a row: the model looping on itself. */
+    private fun repeatWords(text: String): Boolean {
+        val words = text.split(Regex("[\\s\\p{P}]+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return false
         var run = 1
         for (index in 1 until words.size) {
             if (words[index] == words[index - 1]) {
                 run++
-                if (run >= 3) return false
+                if (run >= 3) return true
             } else run = 1
         }
-        return true
+        return false
+    }
+
+    /**
+     * Why a camera answer must not be spoken, by name, or null when it may be.
+     *
+     * The name goes to the trace so a rejected answer can be read back instead of guessed at.
+     * "noArabic" is reported here for a text with no Arabic letters at all; the camera gate keeps
+     * such a text, because the description reaches it already translated.
+     */
+    fun rejectReason(text: String): String? {
+        val working = text.trim()
+        if (working.isEmpty()) return "empty"
+        if (working.none { it.isLetter() }) return "noLetters"
+        if (isAppEcho(working)) return "echo"
+        if (echoesInstruction(working)) return "instruction"
+        if (Regex("(.)\\1{3,}").containsMatchIn(working)) return "repeatChars"
+        if (repeatWords(working)) return "repeatWords"
+        if (!hasArabic(working)) return "noArabic"
+        return null
+    }
+
+    /**
+     * Why a screen answer must not be spoken, by name, or null when it may be.
+     *
+     * A screen is text on glass, not a scene. The checks that keep preambles and our own
+     * instruction out of a camera frame are the wrong tool here: they threw away whole correct
+     * answers - a shop name repeated on a sign, a row of dots between two lines - and handed him
+     * the phone's vague one-line guess instead. A screen answer is judged on two things only: the
+     * model is not refusing the job, and there is something in it to listen to.
+     */
+    fun screenRejectReason(text: String): String? {
+        val working = text.trim()
+        if (working.isEmpty()) return "empty"
+        if (working.none { it.isLetter() }) return "noLetters"
+        if (refusal(working)) return "refusal"
+        return null
     }
 
     /** Arabic letters without the marks that make comparison brittle. */
