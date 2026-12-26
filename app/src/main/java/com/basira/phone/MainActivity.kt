@@ -220,6 +220,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingDescribe = false
     private var pendingLoop = false
+    private var pendingRead = false
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         Trace.event(this, "camera-permission: " + granted)
@@ -229,13 +230,21 @@ class MainActivity : ComponentActivity() {
                 if (!openCameraAndWait()) return@launch
                 when {
                     pendingLoop -> { pendingLoop = false; startLoop() }
+                    pendingRead -> { pendingRead = false; readTextHere() }
                     pendingDescribe -> { pendingDescribe = false; describeOnce() }
                 }
             }
         } else {
+            val wasReading = pendingRead
             pendingDescribe = false
             pendingLoop = false
-            status = "لم يُسمح باستخدام الكاميرا. اسمح بها من إعدادات التطبيق، من الأذونات، ثم اضغط صف ما أمامي مرة أخرى."
+            pendingRead = false
+            status = if (wasReading) {
+                "لم يُسمح بالكاميرا. اسمح بها من إعدادات التطبيق، أو استخدم «اختر صورة من المعرض»."
+            } else {
+                "لم يُسمح باستخدام الكاميرا. اسمح بها من إعدادات التطبيق، من الأذونات، ثم اضغط صف ما أمامي مرة أخرى."
+            }
+            Speak.say(this, status)
         }
     }
 
@@ -268,6 +277,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Trace.mark(this, "onCreate")
         A11y.report(this)
+        // He asked for the text-reading switch to leave the main screen: the value is fixed at
+        // "تلقائي" once, and the switch itself now lives in settings.
+        Ocr.pinAutoOnce(this)
         // If anything ever escapes, the trace carries the class, the message and the top frames,
         // so the next report says what happened instead of going quiet.
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -405,6 +417,7 @@ class MainActivity : ComponentActivity() {
             "log" -> LogScreen(context)
             "people" -> PeopleScreen(context)
             "read" -> ReadScreen(context)
+            "settings" -> SettingsScreen(context)
             else -> MainScreen(context)
         }
     }
@@ -532,26 +545,6 @@ class MainActivity : ComponentActivity() {
                 },
             ) {
                 Text("دقة القراءة: " + Ocr.qualityLabel(context), fontSize = 18.sp)
-            }
-            Button(
-                onClick = {
-                    val next = Ocr.next(context)
-                    Ocr.set(context, next)
-                    Trace.event(context, "press: text-mode " + next)
-                    val line = when (next) {
-                        Ocr.OCR -> "قراءة النص: OCR فقط، بلا إنترنت."
-                        Ocr.MODEL -> "قراءة النص: النموذج فقط."
-                        else -> "قراءة النص تلقائي: OCR إن وُجد نص، وإلا النموذج."
-                    }
-                    status = line
-                    Speak.say(context, line)
-                },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "قراءة النص: تلقائي أو OCR أو النموذج"
-                    stateDescription = Ocr.label(context)
-                },
-            ) {
-                Text("قراءة النص: " + Ocr.label(context), fontSize = 18.sp)
             }
             Button(
                 onClick = {
@@ -863,6 +856,16 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("الأشخاص: سجّل شخصاً", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: settings")
+                    screen = "settings"
+                    status = "الإعدادات"
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
+                    contentDescription = "الإعدادات"
+                },
+            ) { Text("الإعدادات", fontSize = 20.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: voice")
@@ -1227,6 +1230,61 @@ class MainActivity : ComponentActivity() {
      * Every word here is local. There is no network on this screen and no sentence about one: the
      * reader works in the dark, in the desert, in airplane mode, and that is the point of it.
      */
+    /**
+     * «الإعدادات»: the switches he asked to keep out of the way.
+     *
+     * Reading text was on the main screen and he wanted it gone. The value itself is fixed at
+     * "تلقائي" - read when there is text, describe when there is none - and this screen is the one
+     * place to change it, with a sentence that says what each choice means.
+     */
+    @Composable
+    private fun SettingsScreen(context: android.content.Context) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("الإعدادات", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
+            Text(
+                text = "قراءة النص: " + Ocr.label(context),
+                color = Color.White,
+                fontSize = 20.sp,
+                modifier = Modifier.silent(),
+            )
+            Text(
+                text = "تلقائي: يقرأ النص إن وجده، ويصف المشهد إن لم يجد. OCR: يقرأ فقط. النموذج: يصف فقط.",
+                color = Color.White,
+                fontSize = 17.sp,
+            )
+            Button(
+                onClick = {
+                    val next = Ocr.next(context)
+                    Ocr.set(context, next)
+                    Trace.event(context, "press: text-mode " + next)
+                    val line = when (next) {
+                        Ocr.OCR -> "قراءة النص: OCR فقط، بلا إنترنت."
+                        Ocr.MODEL -> "قراءة النص: النموذج فقط."
+                        else -> "قراءة النص تلقائي: OCR إن وُجد نص، وإلا النموذج."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "قراءة النص: تلقائي أو OCR أو النموذج"
+                    stateDescription = Ocr.label(context)
+                },
+            ) {
+                Text("قراءة النص: " + Ocr.label(context), fontSize = 18.sp)
+            }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: back")
+                    screen = "main"
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
     @Composable
     private fun ReadScreen(context: android.content.Context) {
         val saved = remember { Reader.last(context) }
@@ -2493,10 +2551,41 @@ class MainActivity : ComponentActivity() {
     /** «اقرأ النص»: one photo, letters only. It never touches the description path. */
     private suspend fun readTextHere() {
         describeLock.withLock {
-            val imageCapture = cameraFor() ?: return@withLock
+            // Every exit says something. The old path asked for the camera permission inside
+            // cameraFor() and returned without a word: he pressed "صوّر وقرأ" and the app was
+            // silent, because the permission dialog was the only thing that ever appeared - and
+            // when the permission had already been refused, nothing appeared at all.
+            Trace.event(this, "reader: camera press perm=" + hasCameraPermission())
+            if (!hasCameraPermission()) {
+                pendingRead = true
+                Trace.event(this, "reader: camera asking permission")
+                status = "أحتاج إذن الكاميرا. سأطلبه الآن."
+                spoken = status
+                Speak.say(this, "أحتاج إذن الكاميرا أولاً. سأطلبه الآن، وبعد الموافقة أقرأ الصفحة.")
+                permission.launch(Manifest.permission.CAMERA)
+                return@withLock
+            }
+            if (capture == null && !openCameraAndWait()) {
+                Trace.event(this, "reader: camera open failed")
+                status = "ما قدرت أفتح الكاميرا. جرّب «اختر صورة من المعرض»."
+                spoken = status
+                Speak.say(this, status)
+                return@withLock
+            }
+            val imageCapture = capture
+            if (imageCapture == null) {
+                Trace.event(this, "reader: camera null after open")
+                status = "ما قدرت أفتح الكاميرا. جرّب «اختر صورة من المعرض»."
+                spoken = status
+                Speak.say(this, status)
+                return@withLock
+            }
             status = "أقرأ النص"
             val file = runCatching { shoot(imageCapture) }.getOrNull() ?: run {
-                status = "تعذّر التصوير"
+                Trace.event(this, "reader: camera shoot failed")
+                status = "تعذّر التصوير. جرّب «اختر صورة من المعرض»."
+                spoken = status
+                Speak.say(this, status)
                 return@withLock
             }
             val raw = withContext(Dispatchers.IO) { file.readBytes() }

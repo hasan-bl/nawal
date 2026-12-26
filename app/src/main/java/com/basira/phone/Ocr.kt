@@ -62,6 +62,19 @@ object Ocr {
 
     fun mode(context: Context): String = prefs(context).getString("text_mode", AUTO) ?: AUTO
 
+    /**
+     * The mode was decided for him once, and the switch moved to settings.
+     *
+     * He said "set it to the best and take it off the main screen". This runs once: after that the
+     * setting belongs to the settings screen and he can change it there.
+     */
+    fun pinAutoOnce(context: Context) {
+        val store = prefs(context)
+        if (store.getBoolean("text_mode_pinned", false)) return
+        store.edit().putString("text_mode", AUTO).putBoolean("text_mode_pinned", true).apply()
+        Trace.event(context, "ocr: text mode pinned to auto, switch moved to settings")
+    }
+
     fun set(context: Context, mode: String) {
         prefs(context).edit().putString("text_mode", mode).apply()
     }
