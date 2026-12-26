@@ -1,8 +1,8 @@
 {
-  "versionCode": 176,
-  "versionName": "2.10.1",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.1/Nawal-2.10.1.apk",
-  "size": 65883099,
-  "sha256": "fa0704ab741ae7a0e797426d08cdd7e947ad6e3171804d8486b8afaed5e67db6",
-  "notes": "تسمية الأشياء: تلقائي/صوت/كتابة. وإن لم يوجد محرك عربي تُفتح خانة نص مع لوحة المفاتيح ويُقال «اكتب اسم الغرض»، ولا يُحفظ اسم لاتيني بلا تأكيدك."
+  "versionCode": 177,
+  "versionName": "2.10.2",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.2/Nawal-2.10.2.apk",
+  "size": 65886239,
+  "sha256": "2fa4eec48d117f63db5a99e38732547d832d0479833e9f694b902821cfce3924",
+  "notes": "لقطة الشاشة التي فيها صورة تُوصف ولا تُرفض: مطالبة تصف المحتوى أولاً، وكشف رفض مع إعادة سؤال واحدة، وسطر سجل لكل لقطة يبيّن أي مسار أجاب."
 }
