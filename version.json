@@ -1,8 +1,8 @@
 {
-  "versionCode": 182,
-  "versionName": "2.10.7",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.7/Nawal-2.10.7.apk",
-  "size": 70798978,
-  "sha256": "681194ced4bf5303ccb89a95dfead6bc1990500f03450fc15b00b51f6576d400",
-  "notes": "قراءة نص عربية على الجهاز بلا إنترنت: لقطة الشاشة تُقرأ بمحرك OCR قبل وصفها. إعداد قراءة النص: تلقائي/OCR/النموذج، وزر «اقرأ النص بالكاميرا»."
+  "versionCode": 183,
+  "versionName": "2.10.8",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.8/Nawal-2.10.8.apk",
+  "size": 70803026,
+  "sha256": "2749e32054bdfb9186531e4954179ff1697885b25e04141a6e88eb1891278d8b",
+  "notes": "التقارير تحمل الإصدار الحقيقي «2.10.8 (183)». وضغطة وصف الشاشة لم تعد تختفي بلا سطر: كل مخرج يُسجَّل، والمشغول يقول «لحظة»، والعالق أكثر من ثلاثين ثانية يمرّ."
 }
