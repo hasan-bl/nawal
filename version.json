@@ -1,8 +1,8 @@
 {
-  "versionCode": 180,
-  "versionName": "2.10.5",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.5/Nawal-2.10.5.apk",
-  "size": 65883047,
-  "sha256": "420cd4cd23028fbfd21163435c23e20927ce254892383b60fa06f251a9187da3",
-  "notes": "وصف الشاشة: أُلغي فلتر الصدى والتكرار، فجواب السحابة الكامل يُنطق بدل جملة الجهاز العامة. الكاميرا كما هي. سبب الرفض يُسجَّل باسمه."
+  "versionCode": 181,
+  "versionName": "2.10.6",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.6/Nawal-2.10.6.apk",
+  "size": 65893115,
+  "sha256": "c96754e77cc0465307ab9754848c5e1e02250450d7e6ceb8ace5e91d93b0c2a3",
+  "notes": "لقطة الشاشة الواحدة تنسخ نص الشاشة إلى الحافظة وتقول «نسخت النص». زر «اسمع النص مرة تانية» يقرأه. التكرار لا ينسخ."
 }
