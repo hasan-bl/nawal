@@ -803,6 +803,14 @@ object Speak {
         sayDirect(context, text)
     }
 
+    /** Cuts whatever is being said, now: used when he stops the loop mid-sentence. */
+    fun stopSpeaking(context: Context) {
+        Voice.stop()
+        runCatching { tts?.stop() }
+        speaking = false
+        Trace.mark(context, "speak: stopped")
+    }
+
     /** The proven path: the engine speaks to its own stream. Voice falls back to this. */
     fun sayDirect(context: Context, text: String) {
         if (text.isBlank()) return

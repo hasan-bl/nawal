@@ -103,6 +103,19 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** Set by the volume-down shortcut: open the camera and start describing. */
         const val EXTRA_START_LOOP = "start_loop"
+        /** Set by the same shortcut when it should stop instead of start. */
+        const val EXTRA_STOP_LOOP = "stop_loop"
+
+        /**
+         * Whether the continuous description is running, readable from the shortcut service.
+         *
+         * The service and the activity are in the same process, so one flag is the truth both of
+         * them read: no second session on top of a running one, and no stop when nothing runs.
+         */
+        @Volatile var loopRunning = false
+
+        /** The live activity, or null when it is gone: the service stops the loop through it. */
+        @Volatile var instance: MainActivity? = null
     }
 
 
@@ -201,9 +214,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_STOP_LOOP, false)) {
+            Trace.event(this, "continuous: toggle off from intent")
+            stopLoop()
+            Speak.sayTimed(this, "وقفت") { }
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_START_LOOP, false)) {
+            if (running) {
+                Trace.event(this, "continuous: toggle on ignored, already running")
+                return
+            }
             Trace.event(this, "shortcut: camera loop requested again")
             lifecycleScope.launch {
                 if (openCameraAndWait()) startLoop()
@@ -227,6 +255,7 @@ class MainActivity : ComponentActivity() {
             previousHandler?.uncaughtException(thread, error)
         }
         Speak.start(this)
+        instance = this
         askedForLoop = intent?.getBooleanExtra(EXTRA_START_LOOP, false) == true
         setContent {
             MaterialTheme {
@@ -1794,6 +1823,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         running = true
+        loopRunning = true
         lastSpoken = ""
         rateWarned = false
         status = "بدأ الوصف المستمر، صورة كل " + intervalSec + " ثوانٍ"
@@ -1831,12 +1861,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopLoop() {
+        val was = running
         running = false
+        loopRunning = false
         loop?.cancel()
         loop = null
-        Trace.mark(this, "loop: stop")
+        // Stopping means silence: the sentence being spoken belongs to the loop that just ended.
+        Speak.stopSpeaking(this)
+        Trace.mark(this, "loop: stop was=" + was)
         status = "توقف الوصف المستمر"
-        status = "توقف الوصف المستمر"
+    }
+
+    /** Called from the shortcut service on the main thread: the second press stops the loop. */
+    fun stopLoopFromShortcut() {
+        val was = running
+        stopLoop()
+        Trace.event(this, "continuous: toggle off reason=shortcut was=" + was)
+        Speak.sayTimed(this, "وقفت") { }
     }
 
     /** Cheap sameness check so a still scene is not described over and over. */

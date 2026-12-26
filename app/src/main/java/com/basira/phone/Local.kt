@@ -111,6 +111,16 @@ object Local {
     private const val MAX_TOKENS_SHORT = 34
     private const val MAX_TOKENS_DETAILED = 96
 
+    /** A screen is read, not glimpsed: every element, every number, in the order they appear. */
+    private const val MAX_TOKENS_SCREEN = 200
+    const val PROMPT_SCREEN = "صف هذه الشاشة بالتفصيل: كل العناصر الظاهرة، وموضع كل واحد منها. " +
+        "وإذا كان فيها نص فاقرأه كما هو حرفياً بلا تلخيص ولا تصحيح ولا ترجمة، وقل أين هو: في زر أو " +
+        "عنوان أو حقل أو رسالة."
+    private const val SYSTEM_SCREEN = "You describe a phone screen to a blind person in detail: every " +
+        "visible element, where each one sits, and the visible text read out word for word, exactly as " +
+        "it appears, with no summarising, no correction and no translation, saying whether it is a " +
+        "button, a title, a field or a message. Two or three short sentences. Plain everyday words."
+
     private var engine: Engine? = null
     private var loadedPath: String? = null
 
@@ -272,17 +282,33 @@ object Local {
         context: Context,
         jpeg: ByteArray,
         retry: Boolean = false,
+        screen: Boolean = false,
         onSentence: suspend (String, Boolean) -> Unit = { _, _ -> },
     ): String {
         val current = load(context) ?: return ""
         val detailed = detailed(context)
-        val maxTokens = if (detailed) MAX_TOKENS_DETAILED else MAX_TOKENS_SHORT
+        val maxTokens = when {
+            screen -> MAX_TOKENS_SCREEN
+            detailed -> MAX_TOKENS_DETAILED
+            else -> MAX_TOKENS_SHORT
+        }
         val model = current(context)
-        val prompt = if (retry) model.promptRetry else if (detailed) PROMPT_DETAILED else model.prompt
+        val prompt = when {
+            retry -> model.promptRetry
+            screen -> PROMPT_SCREEN
+            detailed -> PROMPT_DETAILED
+            else -> model.prompt
+        }
         // 1.1.70: rules in the system instruction, the request as the only user turn, text before
         // the image, no sampler. The token cap follows his choice of length.
         val config = ConversationConfig(
-            systemInstruction = Contents.of(if (detailed) model.systemDetailed else model.system),
+            systemInstruction = Contents.of(
+                when {
+                    screen -> SYSTEM_SCREEN
+                    detailed -> model.systemDetailed
+                    else -> model.system
+                },
+            ),
             maxOutputToken = maxTokens,
         )
         // The tensor the model actually gets, not the edge we asked for: decoded from the JPEG.

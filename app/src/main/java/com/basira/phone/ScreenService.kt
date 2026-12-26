@@ -93,13 +93,35 @@ class ScreenService : AccessibilityService() {
         }
     }
 
-    /** Volume down twice: the continuous camera description, from wherever he is. */
+    /**
+     * Volume down twice is one switch: it starts the continuous description, and the next pair
+     * stops it. Stopping never opens the app: the service reaches the live activity, cuts the
+     * sentence in the air, releases the camera and says "وقفت".
+     */
     private fun onCameraShortcut() {
-        Trace.event(applicationContext, "screen: camera shortcut")
+        if (MainActivity.loopRunning) {
+            val startedAt = System.currentTimeMillis()
+            val activity = MainActivity.instance
+            Trace.event(applicationContext, "continuous: toggle off requested live=" + (activity != null))
+            if (activity != null) {
+                activity.runOnUiThread { activity.stopLoopFromShortcut() }
+            } else {
+                MainActivity.loopRunning = false
+                Speak.stopSpeaking(applicationContext)
+                Speak.sayTimed(applicationContext, "وقفت") { }
+            }
+            Trace.event(
+                applicationContext,
+                "continuous: toggle off ms=" + (System.currentTimeMillis() - startedAt) + " reason=shortcut",
+            )
+            return
+        }
+        Trace.event(applicationContext, "continuous: toggle on requested")
         val intent = Intent(applicationContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_START_LOOP, true)
         runCatching { startActivity(intent) }.onFailure {
+            Trace.event(applicationContext, "continuous: toggle on failed " + it.javaClass.simpleName)
             Speak.say(applicationContext, "ما قدرت أفتح الكاميرا من هنا.")
         }
     }
@@ -194,7 +216,9 @@ class ScreenService : AccessibilityService() {
 
     private fun describe(bytes: ByteArray, startedAt: Long) {
         scope.launch {
-            val line = runCatching { Sight.describe(applicationContext, bytes) }
+            // One shot is the moment he wants the best answer: the cloud when there is a
+            // network, and a detailed description either way.
+            val line = runCatching { Sight.describe(applicationContext, bytes, cloudFirst = !repeating, detailed = true) }
                 .getOrElse { failure ->
                     Trace.event(applicationContext, "screen: describe failed " + failure.javaClass.simpleName)
                     ""

@@ -13,15 +13,28 @@ import kotlinx.coroutines.withContext
  */
 object Sight {
 
-    suspend fun describe(context: Context, jpeg: ByteArray): String {
+    suspend fun describe(
+        context: Context,
+        jpeg: ByteArray,
+        cloudFirst: Boolean = false,
+        detailed: Boolean = false,
+    ): String {
         val mode = Describe.mode(context)
         val modelReady = Local.ready(context)
         val online = if (mode == Describe.CLOUD) true else withContext(Dispatchers.IO) { Describe.online(context) }
-        val side = Describe.choose(mode, online, Describe.quotaSpent(context), modelReady)
+        // One screenshot is the shot he wants the best answer for: the cloud first, whatever the
+        // general switch says, and the phone only as the fallback.
+        val side = if (cloudFirst && online && !Describe.quotaSpent(context) && mode != Describe.DEVICE) {
+            Describe.CLOUD
+        } else {
+            Describe.choose(mode, online, Describe.quotaSpent(context), modelReady)
+        }
         Trace.event(
             context,
-            "sight: mode=" + mode + " side=" + side + " online=" + online + " model=" + modelReady,
+            "sight: mode=" + mode + " side=" + side + " online=" + online + " model=" + modelReady +
+                " cloudFirst=" + cloudFirst + " detailed=" + detailed,
         )
+        var fellBack = false
         if (side == Describe.CLOUD) {
             val startedAt = System.currentTimeMillis()
             val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg) }
@@ -36,6 +49,7 @@ object Sight {
                 if (Arabic.speaksArabic(clean)) return clean
             }
             Describe.cloudFailed(context, Net.lastCode)
+            fellBack = true
         }
         if (!modelReady) return "ما في نموذج وصف على الجهاز، وما وصل وصف من الإنترنت."
         if (!Translation.isReady(context)) {
@@ -44,17 +58,23 @@ object Sight {
             if (!prepared) return "المترجم غير جاهز، فما قدرت أصف الشاشة."
         }
         val startedAt = System.currentTimeMillis()
-        val english = withContext(Dispatchers.IO) { Local.describe(context, jpeg) }
+        val english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, screen = detailed) }
         Trace.event(
             context,
             "sight: model ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + english.length,
         )
-        val cleaned = Arabic.trimIncomplete(Arabic.firstSentence(Arabic.cleanEnglish(Arabic.stripNoise(english))))
+        // A screen is described in full: every element, every number, in order. Only a camera
+        // frame is cut to one sentence.
+        val cleaned = Arabic.trimIncomplete(
+            Arabic.cleanEnglish(Arabic.stripNoise(english)).let { if (detailed) it else Arabic.firstSentence(it) },
+        )
         if (!Arabic.usable(cleaned)) return "ما قدرت أصف هذه الشاشة."
         val arabic = withContext(Dispatchers.IO) { Translation.translate(context, cleaned) }
         if (arabic.isNullOrBlank()) return "ما قدرت أترجم وصف الشاشة."
         val text = Arabic.cleanArabic(Arabic.arabize(arabic))
-        return if (Arabic.speaksArabic(text)) text else "ما قدرت أصف هذه الشاشة."
+        if (!Arabic.speaksArabic(text)) return "ما قدرت أصف هذه الشاشة."
+        // He is told which side answered, once, in the same sentence: no second utterance.
+        return if (fellBack) "بوصف على الجهاز، الإنترنت مش متاح. " + text else text
     }
 
     /** A bitmap as JPEG bytes small enough to send and sharp enough to read. */
