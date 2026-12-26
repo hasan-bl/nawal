@@ -60,6 +60,39 @@ object Things {
 
     fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, true)
 
+    /**
+     * How a thing gets its name.
+     *
+     * Auto is the default and the honest one: the phone's recogniser is tried, and when it is
+     * missing or answers in the wrong language the name is typed instead, in the field where his
+     * screen reader's own dictation already works.
+     */
+    const val NAME_AUTO = "auto"
+    const val NAME_VOICE = "voice"
+    const val NAME_TYPE = "type"
+
+    fun nameMode(context: Context): String {
+        val saved = prefs(context).getString("thing_name_mode", NAME_AUTO)
+        return if (saved == NAME_VOICE || saved == NAME_TYPE) saved else NAME_AUTO
+    }
+
+    fun setNameMode(context: Context, value: String) {
+        prefs(context).edit().putString("thing_name_mode", value).apply()
+        Trace.event(context, "things: name mode=" + value)
+    }
+
+    fun nextNameMode(current: String): String = when (current) {
+        NAME_AUTO -> NAME_VOICE
+        NAME_VOICE -> NAME_TYPE
+        else -> NAME_AUTO
+    }
+
+    fun nameModeLabel(context: Context): String = when (nameMode(context)) {
+        NAME_VOICE -> "صوت فقط"
+        NAME_TYPE -> "كتابة فقط"
+        else -> "تلقائي"
+    }
+
     fun setEnabled(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, on).apply()
     }

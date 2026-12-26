@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -159,6 +160,10 @@ class MainActivity : ComponentActivity() {
 
     /** The thing he is looking for, in his own words: only that one is announced. */
     private var searchTerm = ""
+
+    /** The typing panel for a thing's name: the path that always works with his own dictation. */
+    private var thingNameOpen by mutableStateOf(false)
+    private var thingName by mutableStateOf("")
 
     /** What the last thing-registration asked for: the name, or a search. */
     private var listeningFor = ""
@@ -546,6 +551,42 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("تكرار وصف الشاشة: " + ScreenRepeat.label(context), fontSize = 17.sp) }
+            if (thingNameOpen) {
+                val nameFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                LaunchedEffect(thingNameOpen) {
+                    nameFocus.requestFocus()
+                    keyboard?.show()
+                }
+                OutlinedTextField(
+                    value = thingName,
+                    onValueChange = { thingName = it },
+                    label = { Text("اسم الغرض", fontSize = 18.sp) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(nameFocus),
+                )
+                Button(
+                    onClick = {
+                        val name = thingName.trim()
+                        if (name.isBlank()) {
+                            Speak.say(context, "اكتب الاسم أولاً")
+                            return@Button
+                        }
+                        thingNameOpen = false
+                        Trace.event(context, "press: thing-name-save chars=" + name.length)
+                        lifecycleScope.launch { enrolThingInner(name) }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(64.dp),
+                ) { Text("احفظ الاسم: " + thingName, fontSize = 18.sp) }
+                Button(
+                    onClick = {
+                        thingNameOpen = false
+                        thingName = ""
+                        status = ""
+                        Trace.event(context, "press: thing-name-cancel")
+                    },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text("إلغاء", fontSize = 18.sp) }
+            }
             Button(
                 onClick = {
                     Trace.event(context, "press: add-thing")
@@ -554,6 +595,21 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("أضف هذا المكان", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val next = Things.nextNameMode(Things.nameMode(context))
+                    Things.setNameMode(context, next)
+                    Trace.event(context, "press: thing-name-mode " + next)
+                    val line = when (next) {
+                        Things.NAME_VOICE -> "تسمية الأشياء بالصوت فقط."
+                        Things.NAME_TYPE -> "تسمية الأشياء بالكتابة فقط، وجيشو يملي في الحقل."
+                        else -> "تسمية الأشياء تلقائي: بالصوت، وإن ما زبط تفتح خانة تكتب فيها."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("تسمية الأشياء: " + Things.nameModeLabel(context), fontSize = 17.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: search-thing")
@@ -1302,6 +1358,10 @@ class MainActivity : ComponentActivity() {
      * listens; if there is none, that is said plainly instead of doing nothing.
      */
     private fun listen(context: android.content.Context, forWhat: String) {
+        if (forWhat == "thing" && Things.nameMode(context) == Things.NAME_TYPE) {
+            openNameField(context, "", null)
+            return
+        }
         listeningFor = forWhat
         val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1310,10 +1370,24 @@ class MainActivity : ComponentActivity() {
         val launched = runCatching { listening.launch(intent) }
         if (launched.isFailure) {
             Trace.event(context, "things: no recogniser " + launched.exceptionOrNull()?.javaClass?.simpleName)
-            val line = "ما في إدخال صوتي على هذا الهاتف. جرّب من شاشة الأشخاص بالإملاء."
-            status = line
-            Speak.sayTimed(context, line) { }
+            if (forWhat == "thing") {
+                openNameField(context, "", "ما في إدخال صوتي عربي على هذا الهاتف. اكتب اسم الغرض بالإملاء.")
+            } else {
+                val line = "ما في إدخال صوتي عربي على هذا الهاتف."
+                status = line
+                Speak.sayTimed(context, line) { }
+            }
         }
+    }
+
+    /** The path that always works: a text field where his own screen reader dictates. */
+    private fun openNameField(context: android.content.Context, prefill: String, say: String?) {
+        thingName = prefill
+        thingNameOpen = true
+        val line = say ?: "اكتب اسم الغرض"
+        status = line
+        Speak.sayTimed(context, line) { }
+        Trace.event(context, "things: name field open prefill=" + prefill.length + " said=" + (say != null))
     }
 
     private val listening = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1331,7 +1405,16 @@ class MainActivity : ComponentActivity() {
                 Speak.sayTimed(this, "أدور على " + said + ". بقولك لما أشوفه.") { }
                 Trace.event(this, "things: searching " + said.take(30))
             }
-            else -> lifecycleScope.launch { enrolThingInner(said) }
+            else -> {
+                if (Arabic.hasLatin(said) && Things.nameMode(this) != Things.NAME_TYPE) {
+                    // The recogniser answered in the wrong language: read it back and let him fix
+                    // it in the field instead of saving a name he never said.
+                    Trace.event(this, "things: latin name from recogniser, asking")
+                    openNameField(this, said, "سمعت: " + said + ". أكّده أو اكتب غيره.")
+                } else {
+                    lifecycleScope.launch { enrolThingInner(said) }
+                }
+            }
         }
     }
 
