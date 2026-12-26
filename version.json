@@ -1,8 +1,8 @@
 {
-  "versionCode": 178,
-  "versionName": "2.10.3",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.3/Nawal-2.10.3.apk",
-  "size": 65889935,
-  "sha256": "efc842292b5a29f23146214aff49c88e7149509ab765b918fa82b77bf7e89e35",
-  "notes": "علم الحصة صار بوقت انتهاء ولم يعد يورث رقماً قديماً، ولقطة الشاشة الواحدة فقط تذهب للإنترنت، والتكرار يتبع المفتاح. وزر «شو الوضع؟» يقول الحالة."
+  "versionCode": 179,
+  "versionName": "2.10.4",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.4/Nawal-2.10.4.apk",
+  "size": 65881863,
+  "sha256": "fb0665304bacf7186684a17a95e8b0b6c3405740a7fd8b8d2dd0991e51b09e5a",
+  "notes": "حُذف مسار مساعد الجهاز نهائياً. وعند كل فتح يُفحص حال خدمة إمكانية الوصول: إن كانت موقوفة تُقال جملة واحدة وتُفتح شاشة التفعيل."
 }
