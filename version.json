@@ -1,8 +1,8 @@
 {
-  "versionCode": 171,
-  "versionName": "2.9.0",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.9.0/Nawal-2.9.0.apk",
-  "size": 61704234,
-  "sha256": "d28f2ba4f00c404778c94339ecc82769a556b23493508a5a23c21966031722e5",
-  "notes": "وصف الشاشة: ضغطتان على رفع الصوت تشرح أي شاشة، وضغطتان على خفض الصوت تفتح الكاميرا. مع تكرار اختياري ٥/٦/١٠/٢٠ ثانية لا يتكلم إن لم تتغير الشاشة."
+  "versionCode": 172,
+  "versionName": "2.9.1",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.9.1/Nawal-2.9.1.apk",
+  "size": 61709410,
+  "sha256": "23e7c60ec295edae0d0125f053aab87792057eb997d1bda0a8554cd9c56991ce",
+  "notes": "خفض الصوت مرتين صار تشغيل وإيقاف للوصف المستمر، ولقطة الشاشة الواحدة تسأل الإنترنت أولاً وتوصف بالتفصيل مع قراءة النص كما هو."
 }
