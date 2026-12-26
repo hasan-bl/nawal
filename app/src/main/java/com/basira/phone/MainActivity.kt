@@ -1958,9 +1958,44 @@ class MainActivity : ComponentActivity() {
      * angles with one short word of guidance, and keeps the name exactly as he said it.
      */
     private suspend fun enrolThingInner(name: String) {
+        // The camera is opened here. This screen has none of its own, and a button that answers
+        // "turn the camera on first" is a design fault dressed as an instruction: he was told to
+        // do something the screen never offered him.
+        var pausedLoop = false
+        if (CameraLoopService.instance != null) {
+            Trace.event(this, "things: background loop stopped for enrolment")
+            CameraLoopService.stop(this)
+            delay(800)
+        }
+        if (running) {
+            pausedLoop = true
+            Trace.event(this, "things: loop paused for enrolment")
+            stopLoop()
+        }
+        if (!hasCameraPermission()) {
+            Trace.event(this, "things: camera permission missing")
+            status = "أحتاج إذن الكاميرا"
+            Speak.sayTimed(this, "أحتاج إذن الكاميرا. سأطلبه الآن، وبعد الموافقة اضغط أضف هذا المكان مرة تانية.") { }
+            permission.launch(Manifest.permission.CAMERA)
+            if (pausedLoop) startLoop()
+            return
+        }
+        if (capture == null) {
+            Speak.sayTimed(this, "ثانية، عم افتح الكاميرا") { }
+            Trace.event(this, "things: opening the camera for enrolment")
+            if (!openCameraAndWait()) {
+                Trace.event(this, "things: camera open failed")
+                status = "ما قدرت أفتح الكاميرا"
+                Speak.sayTimed(this, "ما قدرت أفتح الكاميرا. جرّب مرة تانية.") { }
+                if (pausedLoop) startLoop()
+                return
+            }
+        }
         val imageCapture = capture
         if (imageCapture == null) {
-            Speak.sayTimed(this, "افتح الكاميرا أولاً، ثم اضغط أضف هذا المكان.") { }
+            status = "ما قدرت أفتح الكاميرا"
+            Speak.sayTimed(this, "ما قدرت أفتح الكاميرا. جرّب مرة تانية.") { }
+            if (pausedLoop) startLoop()
             return
         }
         status = "أسجّل: " + name
@@ -1994,6 +2029,7 @@ class MainActivity : ComponentActivity() {
             status = line
             Speak.sayTimed(this, line) { }
             Trace.event(this, "things: enrol failed photos=" + vectors.size)
+            if (pausedLoop) startLoop()
             return
         }
         // How much the photos agree with each other: a set that disagrees was not the same thing.
@@ -2016,6 +2052,10 @@ class MainActivity : ComponentActivity() {
         status = done
         spoken = done
         Speak.sayTimed(this, done) { }
+        if (pausedLoop) {
+            Trace.event(this, "things: loop resumed after enrolment")
+            startLoop()
+        }
     }
 
     private fun speakProgress(context: android.content.Context, name: String, line: String) {
