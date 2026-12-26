@@ -18,6 +18,7 @@ object Sight {
         jpeg: ByteArray,
         cloudFirst: Boolean = false,
         detailed: Boolean = false,
+        onAnswer: ((String) -> Unit)? = null,
     ): String {
         val mode = Describe.mode(context)
         val modelReady = Local.ready(context)
@@ -60,6 +61,7 @@ object Sight {
                         "sight: cloud answer accepted lang=" +
                             (if (Arabic.hasArabic(clean)) "ar" else "other") + " chars=" + clean.length,
                     )
+                    onAnswer?.invoke(clean)
                     return clean
                 }
                 // Only three answers are turned away now: nothing, no letters, or the model
@@ -125,6 +127,7 @@ object Sight {
                 Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
             else -> ""
         }
+        onAnswer?.invoke(text)
         return why + text
     }
 

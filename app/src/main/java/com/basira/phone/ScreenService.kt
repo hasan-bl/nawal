@@ -236,7 +236,10 @@ class ScreenService : AccessibilityService() {
         scope.launch {
             // One shot is the moment he wants the best answer: the cloud when there is a
             // network, and a detailed description either way.
-            val line = runCatching { Sight.describe(applicationContext, bytes, cloudFirst = !repeating, detailed = true) }
+            var answer = ""
+            val line = runCatching {
+                Sight.describe(applicationContext, bytes, cloudFirst = !repeating, detailed = true) { answer = it }
+            }
                 .getOrElse { failure ->
                     Trace.event(applicationContext, "screen: describe failed " + failure.javaClass.simpleName)
                     ""
@@ -253,7 +256,36 @@ class ScreenService : AccessibilityService() {
                 "screen: described ms=" + (System.currentTimeMillis() - startedAt) + " described=" + described,
             )
             Speak.sayTimed(applicationContext, line) { }
+            // The single shot is the one he copies from. The repeat never touches the clipboard:
+            // it would wipe whatever he had put there every few seconds.
+            if (!repeating) copyText(answer)
         }
+    }
+
+    /**
+     * The text on the glass goes to the clipboard, and he hears one short line about it.
+     *
+     * The line is queued behind the description, never over it: the description owns the voice.
+     */
+    private fun copyText(answer: String) {
+        val copied = ScreenText.extract(answer)
+        if (copied == null) {
+            Trace.event(applicationContext, "screen: copy skipped reason=noText chars=" + answer.length)
+            Speak.sayNext(applicationContext, "ما في نص بالشاشة")
+            return
+        }
+        val ok = ScreenText.copy(applicationContext, copied.text)
+        Trace.event(
+            applicationContext,
+            "screen: copy ok=" + ok + " chars=" + copied.text.length + " whole=" + copied.whole +
+                " source=" + answer.length,
+        )
+        val notice = when {
+            !ok -> "ما قدرت أنسخ النص."
+            copied.whole -> "ما قدرت أفصل النص، فنسخت الوصف كامل."
+            else -> "نسخت النص."
+        }
+        Speak.sayNext(applicationContext, notice)
     }
 
     /** A failure in the repeat stops it after two tries: the same error every five seconds is noise. */

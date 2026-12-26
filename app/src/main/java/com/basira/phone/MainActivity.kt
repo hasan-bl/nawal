@@ -520,6 +520,24 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
+                    Trace.event(context, "press: screen-text-again")
+                    val saved = ScreenText.last(context)
+                    val line = if (saved.isNullOrBlank()) {
+                        "ما في نص محفوظ. خذ لقطة للشاشة أولاً."
+                    } else {
+                        saved
+                    }
+                    status = if (saved.isNullOrBlank()) line else "أقرأ النص المنسوخ"
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "اسمع النص مرة تانية"
+                },
+            ) {
+                Text("اسمع النص مرة تانية", fontSize = 18.sp)
+            }
+            Button(
+                onClick = {
                     val on = !ScreenShortcut.enabled(context)
                     ScreenShortcut.setEnabled(context, on)
                     Trace.event(context, "press: screen-keys " + on)
