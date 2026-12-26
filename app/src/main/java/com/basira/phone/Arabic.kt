@@ -259,6 +259,24 @@ object Arabic {
         return working.trim()
     }
 
+    /**
+     * True when the answer is the model saying it cannot do the job.
+     *
+     * A description that begins with "I can't read the image" is not a description, and speaking it
+     * tells him nothing about what he is pointing at. It gets one plainer retry instead.
+     */
+    fun refusal(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.isEmpty()) return true
+        val english = listOf(
+            "i cannot", "i can't", "i can not", "unable to", "not able to", "can not read",
+            "cannot read", "no text", "there is no text", "sorry,", "i'm sorry",
+        )
+        if (english.any { t.startsWith(it) || t.contains(it) }) return true
+        val arabic = listOf("لا أستطيع", "لا استطيع", "لا يمكنني", "لم أستطع", "لم استطع", "عذراً", "عذرا")
+        return arabic.any { t.contains(it) }
+    }
+
     /** True when what is left is a description worth translating. */
     fun usable(english: String): Boolean {
         val text = english.trim()

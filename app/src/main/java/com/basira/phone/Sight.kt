@@ -46,8 +46,15 @@ object Sight {
             )
             if (cloud.isNotBlank()) {
                 Describe.cloudAnswered()
+                Trace.event(
+                    context,
+                    "sight: cloud code=" + Net.lastCode + " len=" + cloud.length + " head=" + cloud.take(60),
+                )
                 val clean = Arabic.cleanArabic(Arabic.arabize(cloud.trim()))
-                if (Arabic.speaksArabic(clean)) return clean
+                if (Arabic.speaksArabic(clean) && !Arabic.refusal(clean)) return clean
+                Trace.event(context, "sight: cloud answer was not usable, retrying on the phone")
+            } else {
+                Trace.event(context, "sight: cloud empty code=" + Net.lastCode)
             }
             lastCode = Net.lastCode
             Describe.cloudFailed(context, Net.lastCode)
@@ -60,11 +67,20 @@ object Sight {
             if (!prepared) return "المترجم غير جاهز، فما قدرت أصف الشاشة."
         }
         val startedAt = System.currentTimeMillis()
-        val english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, screen = detailed) }
+        var english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, screen = detailed) }
         Trace.event(
             context,
-            "sight: model ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + english.length,
+            "sight: model ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + english.length +
+                " head=" + english.take(60),
         )
+        if (detailed && Arabic.refusal(Arabic.cleanEnglish(Arabic.stripNoise(english)))) {
+            // The model refused: ask the plainest question once before giving up on it.
+            Trace.event(context, "sight: model refused, asking again plainly")
+            english = withContext(Dispatchers.IO) {
+                Local.describe(context, jpeg, retry = true, screen = true)
+            }
+            Trace.event(context, "sight: model retry chars=" + english.length + " head=" + english.take(60))
+        }
         // A screen is described in full: every element, every number, in order. Only a camera
         // frame is cut to one sentence.
         val cleaned = Arabic.trimIncomplete(
@@ -77,10 +93,12 @@ object Sight {
         if (!Arabic.speaksArabic(text)) return "ما قدرت أصف هذه الشاشة."
         // He is told which side answered, once, in the same sentence: no second utterance.
         val why = when {
-            !fellBack -> ""
-            lastCode == 429 -> "بوصف على الجهاز، حصة الإنترنت خلصت. "
-            lastCode == 502 -> "بوصف على الجهاز، الخدمة ما ردّت. "
-            else -> "بوصف على الجهاز، الإنترنت مش متاح. "
+            fellBack && lastCode == 429 -> "بوصف على الجهاز، حصة الإنترنت خلصت. "
+            fellBack && lastCode == 502 -> "بوصف على الجهاز، الخدمة ما ردّت. "
+            fellBack -> "بوصف على الجهاز، الإنترنت مش متاح. "
+            // The cloud was never asked because its quota for today is spent.
+            side == Describe.DEVICE && Describe.quotaSpent(context) -> "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. "
+            else -> ""
         }
         return why + text
     }

@@ -113,13 +113,18 @@ object Local {
 
     /** A screen is read, not glimpsed: every element, every number, in the order they appear. */
     private const val MAX_TOKENS_SCREEN = 200
-    const val PROMPT_SCREEN = "صف هذه الشاشة بالتفصيل: كل العناصر الظاهرة، وموضع كل واحد منها. " +
-        "وإذا كان فيها نص فاقرأه كما هو حرفياً بلا تلخيص ولا تصحيح ولا ترجمة، وقل أين هو: في زر أو " +
-        "عنوان أو حقل أو رسالة."
-    private const val SYSTEM_SCREEN = "You describe a phone screen to a blind person in detail: every " +
-        "visible element, where each one sits, and the visible text read out word for word, exactly as " +
-        "it appears, with no summarising, no correction and no translation, saying whether it is a " +
-        "button, a title, a field or a message. Two or three short sentences. Plain everyday words."
+
+    /** When the first answer is a refusal, the second question is the plainest one there is. */
+    const val PROMPT_SCREEN_RETRY = "ما في هذه الصورة؟ صفها بالتفصيل."
+    const val PROMPT_SCREEN = "صف ما على هذه الشاشة بالتفصيل: إن كانت صورة أو فيديو أو خريطة أو " +
+        "مشهداً أو رسماً فاوصف ما فيه وألوانه وعناصره وأي أشخاص أو أشياء. وإن كان عليها نص فاقرأه " +
+        "كما هو وقل أين هو. لا تقل إنك لا تستطيع."
+    private const val SYSTEM_SCREEN = "You describe a phone screen to a blind person. Start with what " +
+        "the screen shows: if it is a picture, a video, a map or a scene, describe what is in it, its " +
+        "colours, its parts and any people or objects. If there is text, read it out word for word and " +
+        "say where it is: a button, a title, a field or a message. Never say that you cannot read or " +
+        "describe the screen, and never answer with nothing. Two or three short sentences. Plain " +
+        "everyday words."
 
     private var engine: Engine? = null
     private var loadedPath: String? = null
@@ -294,6 +299,7 @@ object Local {
         }
         val model = current(context)
         val prompt = when {
+            retry && screen -> PROMPT_SCREEN_RETRY
             retry -> model.promptRetry
             screen -> PROMPT_SCREEN
             detailed -> PROMPT_DETAILED
