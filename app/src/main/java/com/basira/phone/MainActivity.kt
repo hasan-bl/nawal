@@ -440,6 +440,15 @@ class MainActivity : ComponentActivity() {
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             Button(
                 onClick = {
+                    Trace.event(context, "press: camera-text")
+                    lifecycleScope.launch { readTextHere() }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "اقرأ النص بالكاميرا"
+                },
+            ) { Text("اقرأ النص بالكاميرا", fontSize = 18.sp) }
+            Button(
+                onClick = {
                     // Three states, one button: he asked for the mixed mode and still wants the
                     // manual choice to exist when he does not trust the network.
                     val next = when (Describe.mode(context)) {
@@ -484,6 +493,26 @@ class MainActivity : ComponentActivity() {
                     },
                     fontSize = 18.sp,
                 )
+            }
+            Button(
+                onClick = {
+                    val next = Ocr.next(context)
+                    Ocr.set(context, next)
+                    Trace.event(context, "press: text-mode " + next)
+                    val line = when (next) {
+                        Ocr.OCR -> "قراءة النص: OCR فقط، بلا إنترنت."
+                        Ocr.MODEL -> "قراءة النص: النموذج فقط."
+                        else -> "قراءة النص تلقائي: OCR إن وُجد نص، وإلا النموذج."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "قراءة النص: تلقائي أو OCR أو النموذج"
+                    stateDescription = Ocr.label(context)
+                },
+            ) {
+                Text("قراءة النص: " + Ocr.label(context), fontSize = 18.sp)
             }
             Button(
                 onClick = {
@@ -2241,6 +2270,31 @@ class MainActivity : ComponentActivity() {
             return null
         }
         return capture
+    }
+
+    /** «اقرأ النص»: one photo, letters only. It never touches the description path. */
+    private suspend fun readTextHere() {
+        describeLock.withLock {
+            val imageCapture = cameraFor() ?: return@withLock
+            status = "أقرأ النص"
+            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: run {
+                status = "تعذّر التصوير"
+                return@withLock
+            }
+            val raw = withContext(Dispatchers.IO) { file.readBytes() }
+            file.delete()
+            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
+            val read = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
+            Trace.event(
+                this@MainActivity,
+                "camera: ocr used=" + (read != null) + " chars=" + (read?.chars ?: 0) +
+                    " ms=" + (read?.ms ?: 0) + " confidence=" + (read?.confidence ?: 0),
+            )
+            val line = if (read == null || read.chars < Ocr.MIN_CHARS) "ما لقيت نصاً في الصورة." else read.text
+            status = line
+            spoken = line
+            Speak.say(this@MainActivity, line)
+        }
     }
 
     /** «من أمامي؟»: one photo, faces only. He asked who, not what, so nothing is described. */

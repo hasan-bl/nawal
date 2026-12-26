@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 181
-        versionName = "2.10.6"
+        versionCode = 182
+        versionName = "2.10.7"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -93,6 +93,12 @@ dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     // Primary translator: ML Kit on the phone. Marian stays behind the same door as the fallback.
     implementation("com.google.mlkit:translate:17.0.3")
+
+    // Reading text: Tesseract with the Arabic model inside the app. ML Kit has no Arabic model at
+    // all - its text recognisers are Latin, Chinese, Devanagari, Japanese and Korean - so the
+    // offline Arabic reader is Tesseract, and the model travels in the APK so the first offline
+    // screen already reads.
+    implementation("com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.8.0")
 
     // Recognition: face detection and embedding on the phone, nothing leaves the device. Both
     // models run on the LiteRT interpreter that already ships with the scene model, so the app

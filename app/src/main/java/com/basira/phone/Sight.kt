@@ -18,8 +18,34 @@ object Sight {
         jpeg: ByteArray,
         cloudFirst: Boolean = false,
         detailed: Boolean = false,
-        onAnswer: ((String) -> Unit)? = null,
+        screen: Boolean = false,
+        onAnswer: ((String, Boolean) -> Unit)? = null,
     ): String {
+        // Text on glass is text: the screen is read before it is described, and the read needs no
+        // network at all. Only the screen takes this road; a camera frame is still described.
+        if (screen) {
+            val textMode = Ocr.mode(context)
+            if (textMode != Ocr.MODEL) {
+                val readStartedAt = System.currentTimeMillis()
+                val read = withContext(Dispatchers.IO) { Ocr.read(context, jpeg) }
+                val readMs = read?.ms ?: (System.currentTimeMillis() - readStartedAt)
+                Trace.event(
+                    context,
+                    "sight: ocr used=" + (read != null) + " chars=" + (read?.chars ?: 0) + " ms=" + readMs +
+                        " coverage=" + String.format(java.util.Locale.US, "%.2f", read?.coverage ?: 0.0) +
+                        " confidence=" + (read?.confidence ?: 0) + " mode=" + textMode,
+                )
+                if (read != null && read.chars >= Ocr.MIN_CHARS) {
+                    onAnswer?.invoke(read.text, true)
+                    val note = if (read.coverage < Ocr.SPARSE) " وفي الشاشة عناصر بلا نص." else ""
+                    return read.text + note
+                }
+                if (textMode == Ocr.OCR) {
+                    Trace.event(context, "sight: ocr found no text and the mode is OCR")
+                    return "ما في نص بالشاشة."
+                }
+            }
+        }
         val mode = Describe.mode(context)
         val modelReady = Local.ready(context)
         val online = if (mode == Describe.CLOUD) true else withContext(Dispatchers.IO) { Describe.online(context) }
@@ -61,7 +87,7 @@ object Sight {
                         "sight: cloud answer accepted lang=" +
                             (if (Arabic.hasArabic(clean)) "ar" else "other") + " chars=" + clean.length,
                     )
-                    onAnswer?.invoke(clean)
+                    onAnswer?.invoke(clean, false)
                     return clean
                 }
                 // Only three answers are turned away now: nothing, no letters, or the model
@@ -127,7 +153,7 @@ object Sight {
                 Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
             else -> ""
         }
-        onAnswer?.invoke(text)
+        onAnswer?.invoke(text, false)
         return why + text
     }
 

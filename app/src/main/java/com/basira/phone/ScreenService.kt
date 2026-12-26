@@ -237,8 +237,18 @@ class ScreenService : AccessibilityService() {
             // One shot is the moment he wants the best answer: the cloud when there is a
             // network, and a detailed description either way.
             var answer = ""
+            var fromOcr = false
             val line = runCatching {
-                Sight.describe(applicationContext, bytes, cloudFirst = !repeating, detailed = true) { answer = it }
+                Sight.describe(
+                    applicationContext,
+                    bytes,
+                    cloudFirst = !repeating,
+                    detailed = true,
+                    screen = true,
+                ) { text, ocr ->
+                    answer = text
+                    fromOcr = ocr
+                }
             }
                 .getOrElse { failure ->
                     Trace.event(applicationContext, "screen: describe failed " + failure.javaClass.simpleName)
@@ -258,7 +268,7 @@ class ScreenService : AccessibilityService() {
             Speak.sayTimed(applicationContext, line) { }
             // The single shot is the one he copies from. The repeat never touches the clipboard:
             // it would wipe whatever he had put there every few seconds.
-            if (!repeating) copyText(answer)
+            if (!repeating) copyText(answer, fromOcr)
         }
     }
 
@@ -267,8 +277,9 @@ class ScreenService : AccessibilityService() {
      *
      * The line is queued behind the description, never over it: the description owns the voice.
      */
-    private fun copyText(answer: String) {
-        val copied = ScreenText.extract(answer)
+    private fun copyText(answer: String, fromOcr: Boolean) {
+        // A read is already the screen's text: it is copied as it came, not filtered again.
+        val copied = if (fromOcr) ScreenText.Copied(answer.trim(), whole = false) else ScreenText.extract(answer)
         if (copied == null) {
             Trace.event(applicationContext, "screen: copy skipped reason=noText chars=" + answer.length)
             Speak.sayNext(applicationContext, "ما في نص بالشاشة")
