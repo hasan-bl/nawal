@@ -130,6 +130,17 @@ class MainActivity : ComponentActivity() {
     private var localOn by mutableStateOf(false)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
+    private var readerStatus by mutableStateOf("")
+    private var readerText by mutableStateOf("")
+
+    /** Picks a page from his gallery: the other way into the reader. */
+    private val pickPage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) {
+            Trace.event(this, "reader: gallery cancelled")
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch { readFromUri(uri) }
+    }
     private var intervalSec by mutableStateOf(6)
     private var camera: androidx.camera.core.Camera? = null
     private var hasTorch by mutableStateOf(false)
@@ -390,6 +401,7 @@ class MainActivity : ComponentActivity() {
             "update" -> UpdateScreen(context)
             "log" -> LogScreen(context)
             "people" -> PeopleScreen(context)
+            "read" -> ReadScreen(context)
             else -> MainScreen(context)
         }
     }
@@ -440,13 +452,17 @@ class MainActivity : ComponentActivity() {
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             Button(
                 onClick = {
-                    Trace.event(context, "press: camera-text")
-                    lifecycleScope.launch { readTextHere() }
+                    Trace.event(context, "press: read-screen")
+                    readerStatus = Reader.last(context)?.let {
+                        "آخر مستند: " + it.chars + " حرفاً، " + it.sentences.size + " جملة."
+                    } ?: "ما في مستند محفوظ. صوّر ورقة أو اختر صورة من المعرض."
+                    readerText = Reader.last(context)?.text.orEmpty()
+                    screen = "read"
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "اقرأ النص بالكاميرا"
+                    contentDescription = "اقرأ نص: تصوير أو صورة من المعرض"
                 },
-            ) { Text("اقرأ النص بالكاميرا", fontSize = 18.sp) }
+            ) { Text("اقرأ نص", fontSize = 18.sp) }
             Button(
                 onClick = {
                     // Three states, one button: he asked for the mixed mode and still wants the
@@ -1199,6 +1215,155 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("رجوع", fontSize = 20.sp) }
+        }
+    }
+
+    /**
+     * «اقرأ نص»: a page he photographed or picked, read back in the pieces he chooses.
+     *
+     * Every word here is local. There is no network on this screen and no sentence about one: the
+     * reader works in the dark, in the desert, in airplane mode, and that is the point of it.
+     */
+    @Composable
+    private fun ReadScreen(context: android.content.Context) {
+        val saved = remember { Reader.last(context) }
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = readerStatus,
+                color = Color.White,
+                fontSize = 20.sp,
+                maxLines = 4,
+                modifier = Modifier.silent(),
+            )
+            Button(
+                onClick = {
+                    Trace.event(context, "press: read-camera")
+                    lifecycleScope.launch { readTextHere() }
+                },
+                modifier = Modifier.fillMaxWidth().height(72.dp).semantics {
+                    contentDescription = "صوّر واقرأ: صورة واحدة بالكاميرا"
+                },
+            ) { Text("صوّر واقرأ", fontSize = 22.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: read-gallery")
+                    runCatching { pickPage.launch("image/*") }.onFailure {
+                        Trace.event(context, "reader: gallery launcher failed " + it.javaClass.simpleName)
+                        readerStatus = "ما قدرت أفتح المعرض."
+                        Speak.say(context, readerStatus)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(72.dp).semantics {
+                    contentDescription = "اختر صورة من المعرض"
+                },
+            ) { Text("اختر صورة من المعرض", fontSize = 22.sp) }
+            Text("طريقة الاستماع", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
+            Button(
+                onClick = { Trace.event(context, "press: read-mode-sentence"); Reader.setMode(context, Reader.SENTENCE) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "جملة جملة"
+                    stateDescription = if (Reader.modeNow() == Reader.SENTENCE) "مختار" else "غير مختار"
+                },
+            ) { Text("جملة جملة", fontSize = 20.sp) }
+            Button(
+                onClick = { Trace.event(context, "press: read-mode-paragraph"); Reader.setMode(context, Reader.PARAGRAPH) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "فقرة فقرة"
+                    stateDescription = if (Reader.modeNow() == Reader.PARAGRAPH) "مختار" else "غير مختار"
+                },
+            ) { Text("فقرة فقرة", fontSize = 20.sp) }
+            Button(
+                onClick = { Trace.event(context, "press: read-mode-all"); Reader.setMode(context, Reader.ALL) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "النص كاملاً"
+                    stateDescription = if (Reader.modeNow() == Reader.ALL) "مختار" else "غير مختار"
+                },
+            ) { Text("النص كاملاً", fontSize = 20.sp) }
+            Button(
+                onClick = { Trace.event(context, "press: read-next"); Reader.next(context) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "التالي"
+                },
+            ) { Text("التالي", fontSize = 20.sp) }
+            Button(
+                onClick = { Trace.event(context, "press: read-previous"); Reader.previous(context) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "السابق"
+                },
+            ) { Text("السابق", fontSize = 20.sp) }
+            Button(
+                onClick = { Trace.event(context, "press: read-restart"); Reader.restart(context) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "أعد من الأول"
+                },
+            ) { Text("أعد من الأول", fontSize = 20.sp) }
+            Button(
+                onClick = { Trace.event(context, "press: read-stop"); Reader.stop(context) },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "توقف"
+                },
+            ) { Text("توقف", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: read-again")
+                    val doc = Reader.last(context)
+                    if (doc == null) {
+                        readerStatus = "ما في مستند محفوظ. صوّر ورقة أو اختر صورة من المعرض."
+                        Speak.say(context, readerStatus)
+                    } else {
+                        readerText = doc.text
+                        Reader.start(context, doc)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "اقرأ النص مرة تانية"
+                },
+            ) { Text("اقرأ النص مرة تانية", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: read-copy")
+                    val text = Reader.last(context)?.text.orEmpty()
+                    val ok = Reader.copy(context, text)
+                    val line = when {
+                        text.isBlank() -> "ما في نص لأنسخه."
+                        ok -> "نسخت النص."
+                        else -> "ما قدرت أنسخ النص."
+                    }
+                    readerStatus = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "انسخ النص"
+                },
+            ) { Text("انسخ النص", fontSize = 20.sp) }
+            if (readerText.isNotBlank()) {
+                Text(
+                    text = readerText,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
+            }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: back")
+                    Reader.stop(context)
+                    screen = "main"
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("رجوع", fontSize = 20.sp) }
+        }
+        LaunchedEffect(Unit) {
+            if (readerStatus.isBlank()) {
+                readerStatus = saved?.let {
+                    "آخر مستند: " + it.chars + " حرفاً، " + it.sentences.size + " جملة."
+                } ?: "ما في مستند محفوظ. صوّر ورقة أو اختر صورة من المعرض."
+                readerText = saved?.text.orEmpty()
+                Trace.event(context, "reader: screen opened saved=" + (saved != null))
+            }
         }
     }
 
@@ -2334,10 +2499,60 @@ class MainActivity : ComponentActivity() {
                 "camera: ocr used=" + (read != null) + " chars=" + (read?.chars ?: 0) +
                     " ms=" + (read?.ms ?: 0) + " confidence=" + (read?.confidence ?: 0),
             )
-            val line = if (read == null || read.chars < Ocr.MIN_CHARS) "ما لقيت نصاً في الصورة." else read.text
+            deliverRead(read, "camera")
+        }
+    }
+
+    /** Turns a read into a document, keeps it, and starts reading it to him. */
+    private fun deliverRead(read: Ocr.Read?, source: String) {
+        if (read == null || read.chars < Ocr.MIN_CHARS) {
+            val line = "ما لقيت نصاً في الصورة."
+            Trace.event(this, "reader: empty source=" + source + " chars=" + (read?.chars ?: 0))
+            readerStatus = line
             status = line
             spoken = line
-            Speak.say(this@MainActivity, line)
+            Speak.say(this, line)
+            return
+        }
+        val doc = Reader.build(read.text, source, read.ms)
+        Reader.save(this, doc)
+        readerText = doc.text
+        val head = "قرأت " + doc.chars + " حرفاً، " + doc.sentences.size + " جملة. "
+        readerStatus = head + "المصدر: " + (if (source == "camera") "تصوير" else "المعرض") +
+            "، زمن القراءة " + read.ms + " مللي ثانية."
+        status = readerStatus
+        spoken = readerStatus
+        Trace.event(
+            this,
+            "reader: source=" + source + " chars=" + doc.chars + " sentences=" + doc.sentences.size +
+                " paragraphs=" + doc.paragraphs.size + " ocrMs=" + read.ms +
+                " quality=" + Ocr.quality(this),
+        )
+        Reader.start(this, doc, prefix = head)
+    }
+
+    /** A page from the gallery: same reader, same local OCR, no network anywhere. */
+    private suspend fun readFromUri(uri: android.net.Uri) {
+        describeLock.withLock {
+            readerStatus = "أقرأ الصورة"
+            status = readerStatus
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            }
+            if (raw == null || raw.isEmpty()) {
+                Trace.event(this, "reader: gallery unreadable")
+                readerStatus = "ما قدرت أفتح الصورة."
+                Speak.say(this, readerStatus)
+                return@withLock
+            }
+            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
+            val read = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
+            Trace.event(
+                this@MainActivity,
+                "reader: gallery read chars=" + (read?.chars ?: 0) + " ms=" + (read?.ms ?: 0) +
+                    " confidence=" + (read?.confidence ?: 0),
+            )
+            deliverRead(read, "gallery")
         }
     }
 
