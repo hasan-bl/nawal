@@ -357,3 +357,31 @@ object Things {
         return item.name + "، " + match.side + "."
     }
 }
+
+/**
+ * Two sounds that mean something before any word is spoken.
+ *
+ * A tone is faster than a sentence: it tells him "it is there" while the sentence is still being
+ * built. It plays on the media stream the phone already uses, and it is released at once.
+ */
+object Tones {
+
+    /** A single short beep: the search has started. */
+    fun started(context: Context) = play(context, android.media.ToneGenerator.TONE_PROP_BEEP, 160)
+
+    /** A double acknowledgement: it has been found. */
+    fun found(context: Context) = play(context, android.media.ToneGenerator.TONE_PROP_ACK, 250)
+
+    private fun play(context: Context, tone: Int, ms: Int) {
+        runCatching {
+            val generator = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 85)
+            generator.startTone(tone, ms)
+            // The tone is short; the generator is freed on its own a moment later so the sentence
+            // that follows is not cut.
+            Thread {
+                runCatching { Thread.sleep((ms + 250).toLong()) }
+                runCatching { generator.release() }
+            }.start()
+        }.onFailure { Trace.event(context, "tones: failed " + it.javaClass.simpleName) }
+    }
+}

@@ -324,6 +324,7 @@ class MainActivity : ComponentActivity() {
             val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }
             withContext(Dispatchers.IO) { purgeNeuralVoice(context) }
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
+            hasTorch = deviceHasFlash()
             localOn = Local.enabled(context)
             recognitionOn = Recognition.enabled(context)
             withContext(Dispatchers.IO) { Speak.warm(context) }
@@ -552,6 +553,44 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("اسمع النص مرة تانية", fontSize = 18.sp)
             }
+            Button(
+                onClick = {
+                    torchMode = when (torchMode) {
+                        "auto" -> "on"
+                        "on" -> "off"
+                        else -> "auto"
+                    }
+                    Trace.event(context, "press: torch-mode " + torchMode)
+                    val on = when (torchMode) {
+                        "on" -> true
+                        "off" -> false
+                        else -> torchOn
+                    }
+                    if (torchMode != "auto") {
+                        torchOn = on
+                        runCatching { camera?.cameraControl?.enableTorch(on) }
+                    }
+                    val line = when {
+                        !hasTorch -> "هذا الجهاز ما فيه فلاش"
+                        torchMode == "auto" -> "الفلاش تلقائي: يشتغل لما يكون الضو قليل"
+                        torchMode == "on" -> "الفلاش شغّال"
+                        else -> "الفلاش مطفي"
+                    }
+                    status = line
+                    // He cannot see the button or the light: the state is spoken, always.
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "الفلاش"
+                    stateDescription = when {
+                        !hasTorch -> "غير مدعوم"
+                        torchMode == "auto" -> "تلقائي"
+                        torchMode == "on" -> "شغّال"
+                        else -> "مطفي"
+                    }
+                },
+            ) { Text(if (hasTorch) torchLabel() else "الفلاش: غير مدعوم", fontSize = 18.sp) }
+
             Button(
                 onClick = {
                     Trace.event(context, "press: things")
@@ -1148,19 +1187,35 @@ class MainActivity : ComponentActivity() {
             ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
             Button(
                 onClick = {
-                    val on = !recognitionOn
+                    // One switch for all of it, as he asked: a blind user should not have to know
+                    // that faces and places are two different pieces of the same idea.
+                    val on = !(recognitionOn || Things.enabled(context))
                     recognitionOn = on
                     Recognition.setEnabled(context, on)
+                    Things.setEnabled(context, on)
                     faceTracker.reset()
-                    Trace.event(context, "press: recognition " + on)
-                    status = if (on) "التعرف على الوجوه: مفعّل. سيسمّي من تعرفه بعد الوصف."
-                    else "التعرف على الوجوه: موقوف."
+                    Trace.event(context, "press: know " + on)
+                    status = if (on) {
+                        "التعرف على الوجوه والأماكن والأشياء: مفعّل. سيسمّي من يعرفه، ويعرف أماكنك وأشياءك."
+                    } else {
+                        "التعرف على الوجوه والأماكن والأشياء: موقوف."
+                    }
+                    Speak.say(context, status)
                 },
-                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
-                    contentDescription = "التعرف على الوجوه"
-                    stateDescription = if (recognitionOn) "مفعّل" else "موقوف"
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "التعرف على الوجوه والأماكن والأشياء"
+                    stateDescription = if (recognitionOn || Things.enabled(context)) "مفعّل" else "موقوف"
                 },
-            ) { Text(if (recognitionOn) "التعرف على الوجوه: مفعّل" else "التعرف على الوجوه: موقوف", fontSize = 18.sp) }
+            ) {
+                Text(
+                    if (recognitionOn || Things.enabled(context)) {
+                        "التعرف على الوجوه والأماكن والأشياء: مفعّل"
+                    } else {
+                        "التعرف على الوجوه والأماكن والأشياء: موقوف"
+                    },
+                    fontSize = 18.sp,
+                )
+            }
             Button(
                 onClick = {
                     Trace.event(context, "press: voice")
@@ -1210,30 +1265,6 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("الحصة", fontSize = 18.sp) }
-            if (hasTorch) {
-                Button(
-                    onClick = {
-                        torchMode = when (torchMode) {
-                            "auto" -> "on"
-                            "on" -> "off"
-                            else -> "auto"
-                        }
-                        Trace.event(context, "press: torch-mode " + torchMode)
-                        val on = when (torchMode) {
-                            "on" -> true
-                            "off" -> false
-                            else -> torchOn
-                        }
-                        if (torchMode != "auto") {
-                            torchOn = on
-                            runCatching { camera?.cameraControl?.enableTorch(on) }
-                        }
-                        status = torchLabel()
-                        status = torchLabel()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                ) { Text(torchLabel(), fontSize = 18.sp) }
-            }
             Button(
                 onClick = {
                     Trace.event(context, "press: about")
@@ -1297,7 +1328,7 @@ class MainActivity : ComponentActivity() {
                         }
                         thingNameOpen = false
                         Trace.event(context, "press: thing-name-save chars=" + name.length)
-                        lifecycleScope.launch { enrolThingInner(name) }
+                        saveThing(name)
                     },
                     modifier = Modifier.fillMaxWidth().height(64.dp),
                 ) { Text("احفظ الاسم: " + thingName, fontSize = 18.sp) }
@@ -1333,8 +1364,10 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     Trace.event(context, "press: add-thing")
-                    Speak.say(context, "أضفه وسمّه")
-                    listen(context, forWhat = "thing")
+                    // Photograph first, name after: he cannot see what he is aiming at, so the
+                    // pictures must be taken while the thing is in front of him, not after a
+                    // conversation about what to call it.
+                    lifecycleScope.launch { beginEnrolment() }
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("أضف هذا المكان", fontSize = 18.sp) }
@@ -1885,6 +1918,20 @@ class MainActivity : ComponentActivity() {
 
     private val announced = HashMap<String, Int>()
 
+    /** The photos taken before the name: the order he asked for is photograph first, name after. */
+    private var pendingVectors: ArrayList<FloatArray>? = null
+
+    /** A search has a clock: a search that never ends is a silence that looks broken. */
+    private var searchStartedAt = 0L
+
+    /** When each of his things was last announced, so the same name is not said every frame. */
+    private val announcedThing = HashMap<String, Long>()
+    private val THING_REPEAT_MS = 20_000L
+    private var searchStartedLoop = false
+
+    /** True while the continuous description is held back so the enrolment can use the camera. */
+    private var enrolPausedLoop = false
+
     /** Speaks every tenth of a download, once, and says when it is complete. */
     /**
      * His voice, once, for a name or for a search.
@@ -1930,24 +1977,67 @@ class MainActivity : ComponentActivity() {
             ?.firstOrNull()?.trim().orEmpty()
         Trace.event(this, "things: heard kind=" + listeningFor + " chars=" + said.length)
         if (said.isBlank()) {
+            if (pendingVectors != null) {
+                // Nothing is saved silently: the photographs are dropped and he is told.
+                Trace.event(this, "things: enrolment cancelled, no name")
+                pendingVectors = null
+                if (enrolPausedLoop) {
+                    enrolPausedLoop = false
+                    startLoop()
+                }
+                Speak.sayTimed(this, "ما سمعت اسم، رح ألغي") { }
+                return@registerForActivityResult
+            }
             Speak.sayTimed(this, "ما سمعت. جرّب مرة ثانية.") { }
             return@registerForActivityResult
         }
         when (listeningFor) {
             "search" -> {
                 searchTerm = said
+                searchStartedAt = System.currentTimeMillis()
                 status = "أدور على: " + said
-                Speak.sayTimed(this, "أدور على " + said + ". بقولك لما أشوفه.") { }
-                Trace.event(this, "things: searching " + said.take(30))
+                // A tone first, then the words: he knows the phone heard him before it speaks.
+                Tones.started(this)
+                Speak.sayTimed(this, "عم بدوّر على " + said) { }
+                Trace.event(this, "things: search start q=" + said.take(30))
+                // The search rides on the live stream, not on one photograph: if the loop is not
+                // running, it is started for the search and stopped when the search is over.
+                if (!running && CameraLoopService.instance == null) {
+                    searchStartedLoop = true
+                    startLoop()
+                }
+                val asked = said
+                val deadline = 20_000L
+                lifecycleScope.launch {
+                    delay(deadline)
+                    if (searchTerm != asked) return@launch
+                    searchTerm = ""
+                    Trace.event(
+                        this@MainActivity,
+                        "things: search q=" + asked.take(30) + " results=0 ms=" +
+                            (System.currentTimeMillis() - searchStartedAt),
+                    )
+                    Speak.sayTimed(this@MainActivity, "ما لقيته بهالوقت. خلّيني أدوّر كمان؟") { }
+                    if (searchStartedLoop) {
+                        searchStartedLoop = false
+                        stopLoop()
+                    }
+                }
             }
             else -> {
+                if (pendingVectors == null) {
+                    // No photographs waiting: this was a name with nothing to name.
+                    Trace.event(this, "things: name with no photos")
+                    Speak.sayTimed(this, "ما في صور. اضغط أضف هذا المكان أولاً.") { }
+                    return@registerForActivityResult
+                }
                 if (Arabic.hasLatin(said) && Things.nameMode(this) != Things.NAME_TYPE) {
                     // The recogniser answered in the wrong language: read it back and let him fix
                     // it in the field instead of saving a name he never said.
                     Trace.event(this, "things: latin name from recogniser, asking")
                     openNameField(this, said, "سمعت: " + said + ". أكّده أو اكتب غيره.")
                 } else {
-                    lifecycleScope.launch { enrolThingInner(said) }
+                    saveThing(said)
                 }
             }
         }
@@ -1957,18 +2047,32 @@ class MainActivity : ComponentActivity() {
      * One press, five photos, one sentence: he says what it is, the phone photographs it from a few
      * angles with one short word of guidance, and keeps the name exactly as he said it.
      */
-    private suspend fun enrolThingInner(name: String) {
-        // The camera is opened here. This screen has none of its own, and a button that answers
-        // "turn the camera on first" is a design fault dressed as an instruction: he was told to
-        // do something the screen never offered him.
-        var pausedLoop = false
+    /**
+     * Photograph first, name after.
+     *
+     * He presses once; the phone opens its own camera, guides him through five shots, then asks
+     * him what to call the thing and saves it under the name he says. Nothing is saved without a
+     * name, and nothing is dropped without a word.
+     */
+    private suspend fun beginEnrolment() {
+        val vectors = captureForEnrolment()
+        if (vectors == null) return
+        pendingVectors = vectors
+        status = "سمّي هالمكان"
+        Speak.sayTimed(this, "سمّي هالمكان") { }
+        Trace.event(this, "things: enrolment photos=" + vectors.size + " then name")
+        listen(this, forWhat = "thing")
+    }
+
+    /** The five photographs, and every failure spoken. Null means: nothing to name. */
+    private suspend fun captureForEnrolment(): ArrayList<FloatArray>? {
         if (CameraLoopService.instance != null) {
             Trace.event(this, "things: background loop stopped for enrolment")
             CameraLoopService.stop(this)
             delay(800)
         }
         if (running) {
-            pausedLoop = true
+            enrolPausedLoop = true
             Trace.event(this, "things: loop paused for enrolment")
             stopLoop()
         }
@@ -1977,8 +2081,8 @@ class MainActivity : ComponentActivity() {
             status = "أحتاج إذن الكاميرا"
             Speak.sayTimed(this, "أحتاج إذن الكاميرا. سأطلبه الآن، وبعد الموافقة اضغط أضف هذا المكان مرة تانية.") { }
             permission.launch(Manifest.permission.CAMERA)
-            if (pausedLoop) startLoop()
-            return
+            resumeAfterEnrolment()
+            return null
         }
         if (capture == null) {
             Speak.sayTimed(this, "ثانية، عم افتح الكاميرا") { }
@@ -1987,20 +2091,20 @@ class MainActivity : ComponentActivity() {
                 Trace.event(this, "things: camera open failed")
                 status = "ما قدرت أفتح الكاميرا"
                 Speak.sayTimed(this, "ما قدرت أفتح الكاميرا. جرّب مرة تانية.") { }
-                if (pausedLoop) startLoop()
-                return
+                resumeAfterEnrolment()
+                return null
             }
         }
         val imageCapture = capture
         if (imageCapture == null) {
             status = "ما قدرت أفتح الكاميرا"
             Speak.sayTimed(this, "ما قدرت أفتح الكاميرا. جرّب مرة تانية.") { }
-            if (pausedLoop) startLoop()
-            return
+            resumeAfterEnrolment()
+            return null
         }
-        status = "أسجّل: " + name
+        status = "عم آخذ صور"
         val prompts = listOf(
-            "وجّه الكاميرا نحو الشيء",
+            "وجّه الكاميرا نحو المكان",
             "اقترب قليلاً",
             "من زاوية ثانية",
             "ابعد قليلاً",
@@ -2028,11 +2132,21 @@ class MainActivity : ComponentActivity() {
             val line = "ما قدرت آخذ صور كافية. جرّب مرة ثانية وثبّت الهاتف."
             status = line
             Speak.sayTimed(this, line) { }
-            Trace.event(this, "things: enrol failed photos=" + vectors.size)
-            if (pausedLoop) startLoop()
+            Trace.event(this, "things: enrol failed photos=" + vectors.size + " ms=" + (System.currentTimeMillis() - startedAt))
+            resumeAfterEnrolment()
+            return null
+        }
+        return vectors
+    }
+
+    /** Saves the photographs under the name he gave, or says why it cannot. */
+    private fun saveThing(name: String) {
+        val vectors = pendingVectors
+        if (vectors == null) {
+            Speak.sayTimed(this, "ما في صور. اضغط أضف هذا المكان أولاً.") { }
             return
         }
-        // How much the photos agree with each other: a set that disagrees was not the same thing.
+        pendingVectors = null
         var worst = 1f
         var pairs = 0
         for (a in vectors.indices) {
@@ -2046,16 +2160,20 @@ class MainActivity : ComponentActivity() {
         Trace.event(
             this,
             "things: saved name=" + name.take(40) + " photos=" + vectors.size + " pairs=" + pairs +
-                " agreement=" + worst + " ms=" + (System.currentTimeMillis() - startedAt),
+                " agreement=" + worst,
         )
         val done = "حفظت: " + name
         status = done
         spoken = done
         Speak.sayTimed(this, done) { }
-        if (pausedLoop) {
-            Trace.event(this, "things: loop resumed after enrolment")
-            startLoop()
-        }
+        resumeAfterEnrolment()
+    }
+
+    private fun resumeAfterEnrolment() {
+        if (!enrolPausedLoop) return
+        enrolPausedLoop = false
+        Trace.event(this, "things: loop resumed after enrolment")
+        startLoop()
     }
 
     private fun speakProgress(context: android.content.Context, name: String, line: String) {
@@ -2127,6 +2245,17 @@ class MainActivity : ComponentActivity() {
             done()
         }
     }
+
+    /** Whether the back camera has a light, asked of the camera service and not of a binding. */
+    private fun deviceHasFlash(): Boolean = runCatching {
+        val manager = getSystemService(android.content.Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        manager.cameraIdList.any { id ->
+            val info = manager.getCameraCharacteristics(id)
+            info.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                info.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+        }
+    }.getOrDefault(false)
 
     private fun torchLabel(): String = when (torchMode) {
         "on" -> "الفلاش: شغّال"
@@ -2747,11 +2876,38 @@ class MainActivity : ComponentActivity() {
         val term = searchTerm
         if (term.isNotBlank() && !(match.item?.name ?: "").contains(term, ignoreCase = true)) return null
         val line = Things.line(this, match) ?: return null
+        // He taught the phone this thing himself, so seeing it again is worth a sound, not only a
+        // word buried at the end of a description: the tone says "it is here" before the sentence.
+        val name = match.item?.name.orEmpty()
+        val now = System.currentTimeMillis()
+        val last = announcedThing[name] ?: 0L
+        if (term.isBlank() && now - last < THING_REPEAT_MS) {
+            Trace.event(this, "things: matched name=" + name.take(20) + " announced=no reason=recent")
+            return null
+        }
+        announcedThing[name] = now
+        Tones.found(this)
+        Trace.event(
+            this,
+            "things: matched name=" + name.take(20) + " score=" + match.score +
+                " announced=yes side=" + match.side,
+        )
+        val said = if (term.isBlank()) "شايف " + line else line
         if (term.isNotBlank()) {
             searchTerm = ""
-            Trace.mark(this, "things: search found " + term)
+            // Found: the double tone says it before the sentence does.
+            Tones.found(this)
+            Trace.event(
+                this,
+                "things: search q=" + term.take(30) + " results=1 ms=" +
+                    (System.currentTimeMillis() - searchStartedAt) + " side=" + match.side,
+            )
+            if (searchStartedLoop) {
+                searchStartedLoop = false
+                stopLoop()
+            }
         }
-        return line
+        return said
     }
 
     private suspend fun mergeFaces(job: kotlinx.coroutines.Deferred<Vision.Frame>?): String? {
