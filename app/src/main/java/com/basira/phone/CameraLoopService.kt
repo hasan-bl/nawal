@@ -48,6 +48,7 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var capture: ImageCapture? = null
     private var loop: Job? = null
     private var shots = 0
+    private var guard: LoopGuard? = null
     private var lastDarkAt = 0L
 
     override fun onCreate() {
@@ -126,9 +127,15 @@ class CameraLoopService : Service(), LifecycleOwner {
             capture = imageCapture
             Trace.event(this, "loop service: camera bound")
             loop = lifecycleScope.launch {
+                val heat = LoopGuard(this@CameraLoopService) { line ->
+                    Speak.sayTimed(this@CameraLoopService, line) { }
+                }
+                guard = heat
                 while (true) {
                     val interval = LoopPrefs.seconds(this@CameraLoopService)
-                    shoot()
+                    // Too hot: no frame is taken at all, because the camera is the heat. The loop
+                    // keeps ticking so it can notice the phone cooling down again.
+                    if (!heat.heatSkip()) shoot(heat)
                     delay(interval * 1000L)
                 }
             }
@@ -136,7 +143,7 @@ class CameraLoopService : Service(), LifecycleOwner {
     }
 
     /** One frame, described and spoken. Every failure is written and none is silent. */
-    private suspend fun shoot() {
+    private suspend fun shoot(heat: LoopGuard) {
         val imageCapture = capture ?: return
         val file = File(cacheDir, "loop-" + System.nanoTime() + ".jpg")
         val startedAt = System.currentTimeMillis()
@@ -179,6 +186,15 @@ class CameraLoopService : Service(), LifecycleOwner {
         if (bytes.isEmpty()) return
         val luminance = Photo.meanLuminance(bytes)
         val detail = Photo.detail(bytes)
+        // A covered lens is a pause, not a description: three dark frames in a row stop the loop
+        // and it says so once, five seconds in, so a passing shadow is not a sentence.
+        if (heat.covered(luminance)) {
+            Trace.event(
+                this,
+                "loop service: covered luminance=" + luminance + " shot=" + shots + " sent=none",
+            )
+            return
+        }
         if (luminance < 22 || detail < 3) {
             // A dark frame is not described and not sent: the answer would be invented. He is told
             // once a minute, not on every frame, or the loop turns into a voice in the dark.

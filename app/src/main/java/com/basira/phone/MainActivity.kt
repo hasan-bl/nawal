@@ -2612,9 +2612,16 @@ class MainActivity : ComponentActivity() {
         rateWarned = false
         status = "بدأ الوصف المستمر، صورة كل " + intervalSec + " ثوانٍ"
         Trace.event(this, "loop: start interval=" + intervalSec)
+        val heat = LoopGuard(this) { line -> Speak.sayTimed(this, line) { } }
         loop = lifecycleScope.launch {
             var skipped = 0
             while (isActive && running) {
+                // The same two stops as the background loop: heat, and a covered lens. A single
+                // press of "صف ما أمامي" and the reader never come through here.
+                if (heat.heatSkip()) {
+                    delay(5_000L)
+                    continue
+                }
                 val startedAt = System.currentTimeMillis()
                 val text = describeOnce()
                 // describeOnce has already spoken the description; speaking it again here would
