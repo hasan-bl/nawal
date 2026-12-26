@@ -1,8 +1,8 @@
 {
-  "versionCode": 172,
-  "versionName": "2.9.1",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.9.1/Nawal-2.9.1.apk",
-  "size": 61709410,
-  "sha256": "23e7c60ec295edae0d0125f053aab87792057eb997d1bda0a8554cd9c56991ce",
-  "notes": "خفض الصوت مرتين صار تشغيل وإيقاف للوصف المستمر، ولقطة الشاشة الواحدة تسأل الإنترنت أولاً وتوصف بالتفصيل مع قراءة النص كما هو."
+  "versionCode": 174,
+  "versionName": "2.9.2",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.9.2/Nawal-2.9.2.apk",
+  "size": 61723598,
+  "sha256": "a2b44889c66398f05aca8b991898bf2df21d153fae66ddb04d87fe3926db5511",
+  "notes": "الوصف المستمر يعمل بلا شاشة من خدمة أمامية مع إشعار وزر إيقاف، ولقطة الشاشة تُرسل بوضع screen مع مهلة أطول ورجوع واضح للجهاز عند الحصة أو انقطاع الخدمة."
 }
