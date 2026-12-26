@@ -1,8 +1,8 @@
 {
-  "versionCode": 184,
-  "versionName": "2.10.9",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.9/Nawal-2.10.9.apk",
-  "size": 71627822,
-  "sha256": "5942888f0d17da2582f2f24fe1eb59a8da90293212816add1b07e374600adfaf",
-  "notes": "OCR: مسار البيانات صُحّح (كان مجلد tessdata بدل والده)، والفشل يُكتب كاملاً مع مسار بديل. tessdata غير مضغوط."
+  "versionCode": 185,
+  "versionName": "2.10.10",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.10/Nawal-2.10.10.apk",
+  "size": 83172008,
+  "sha256": "d38a78beb99a21a6b44f6b65eb8566a547eab195759a37026a8bd8d4af181b35",
+  "notes": "الموديل العربي الأدق (tessdata_best) افتراضياً، والأسرع خيار من «دقة القراءة: أدق / أسرع». كلاهما غير مضغوط في الحزمة."
 }
