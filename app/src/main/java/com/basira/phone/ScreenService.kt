@@ -40,6 +40,8 @@ class ScreenService : AccessibilityService() {
     private var described = 0
     private var failures = 0
     private var lastHash = ""
+    @Volatile private var busy = false
+    @Volatile private var busySince = 0L
 
     override fun onServiceConnected() {
         instance = this
@@ -175,11 +177,27 @@ class ScreenService : AccessibilityService() {
 
     /** Takes the screen and describes it. Every failure says something; nothing is silent. */
     fun capture(why: String) {
-        if (busy) return
+        val now = System.currentTimeMillis()
+        if (busy) {
+            // A press during a capture used to vanish without a single line: no trace, no speech,
+            // nothing. That is the worst kind of bug, because it looks like a dead button. It now
+            // says it is busy, and a capture that has been busy far too long is a stuck one, so the
+            // press goes through instead of waiting for a callback that may never come.
+            val spent = now - busySince
+            if (spent < BUSY_LIMIT_MS) {
+                Trace.event(applicationContext, "screen: press ignored why=" + why + " busy=" + spent + "ms")
+                Speak.say(applicationContext, "لحظة، عم أقرأ الشاشة.")
+                return
+            }
+            Trace.event(applicationContext, "screen: busy stuck " + spent + "ms, taking the press anyway")
+        }
         busy = true
-        val startedAt = System.currentTimeMillis()
+        busySince = now
+        Trace.event(applicationContext, "screen: press why=" + why + " sdk=" + Build.VERSION.SDK_INT)
+        val startedAt = now
         if (Build.VERSION.SDK_INT < 30) {
             busy = false
+            Trace.event(applicationContext, "screen: capture refused reason=android-" + Build.VERSION.SDK_INT)
             fail(why, "وصف الشاشة يحتاج أندرويد ١١ أو أحدث.")
             return
         }
@@ -233,6 +251,7 @@ class ScreenService : AccessibilityService() {
     }
 
     private fun describe(bytes: ByteArray, startedAt: Long) {
+        Trace.event(applicationContext, "screen: describe start bytes=" + bytes.size)
         scope.launch {
             // One shot is the moment he wants the best answer: the cloud when there is a
             // network, and a detailed description either way.
@@ -349,7 +368,8 @@ class ScreenService : AccessibilityService() {
     companion object {
         private const val MAX_EDGE = 1280
 
-        @Volatile private var busy = false
+        /** How long a capture may be "busy" before the next press is allowed through anyway. */
+        private const val BUSY_LIMIT_MS = 30_000L
 
         @Volatile var instance: ScreenService? = null
             private set

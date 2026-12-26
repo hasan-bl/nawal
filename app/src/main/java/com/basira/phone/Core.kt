@@ -161,11 +161,34 @@ object Trace {
         }.getOrNull()
     }
 
+    /**
+     * The installed version, read from the package itself.
+     *
+     * This field was the constant "2.0.0-clean" from the first day of the app: every report claimed
+     * the same version no matter what was installed, so a report could never be tied to a build.
+     */
+    private fun appVersion(context: Context): String {
+        cachedVersion?.let { return it }
+        val value = runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION") info.versionCode
+            }
+            (info.versionName ?: "?") + " (" + code + ")"
+        }.getOrDefault("unknown")
+        cachedVersion = value
+        return value
+    }
+
+    @Volatile private var cachedVersion: String? = null
+
     private fun post(context: Context, line: String) {
         val bearer = token(context) ?: return
         runCatching {
             val body = JSONObject().apply {
-                put("appVersion", "2.0.0-clean")
+                put("appVersion", appVersion(context))
                 put("model", "SMOL")
                 put("path", "trace")
                 put("kind", "step")

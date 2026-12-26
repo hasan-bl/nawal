@@ -516,17 +516,24 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
-                    Trace.event(context, "press: screen-describe")
                     val service = ScreenService.enabled(context)
+                    val live = ScreenService.instance
+                    // One line for the press itself and one for the route it took: a press that
+                    // reaches nothing must leave a mark, or a dead button looks like a dead app.
+                    Trace.event(context, "press: screen-describe service=" + service + " live=" + (live != null))
                     val line = when {
-                        service && ScreenService.instance != null -> {
-                            ScreenService.instance?.capture("button")
+                        service && live != null -> {
+                            live.capture("button")
                             "أصف الشاشة الآن"
                         }
-                        service ->
+                        service -> {
+                            Trace.event(context, "screen: press no instance, service enabled but not connected")
                             "الخدمة مفعّلة لكنها غير جاهزة الآن. أغلق التطبيق وافتحه، أو أعد تشغيل الهاتف."
-                        else ->
+                        }
+                        else -> {
+                            Trace.event(context, "screen: press no service")
                             "وصف الشاشة يحتاج تشغيل خدمة إبصار من إعدادات إمكانية الوصول. سأفتحها لك: افتح إبصار، وشغّل الخدمة، وارجع."
+                        }
                     }
                     status = line
                     Speak.say(context, line)
