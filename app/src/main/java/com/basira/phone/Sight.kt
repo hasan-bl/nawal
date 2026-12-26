@@ -13,6 +13,9 @@ import kotlinx.coroutines.withContext
  */
 object Sight {
 
+    /** The two words that separate the description from the words on the glass. */
+    private const val TEXT_LABEL = "النص على الشاشة: "
+
     /** What he hears when a camera frame cannot be described: never a sentence about a screen. */
     private const val CAMERA_FAILED = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
 
@@ -24,11 +27,19 @@ object Sight {
         screen: Boolean = false,
         onAnswer: ((String, Boolean) -> Unit)? = null,
     ): String {
-        // Text on glass is text: the screen is read before it is described, and the read needs no
-        // network at all. Only the screen takes this road; a camera frame is still described.
+        // A screen gets two answers in one utterance: what is on it, then its text.
+        //
+        // Text on glass is text, and it is read first because the read needs no network at all.
+        // Then the same frame goes to the model, which says what the screen shows and where things
+        // sit. Reading the text and stopping there was the fault he found: the shortcut answered
+        // with the words and never described the picture. The read is now kept, not returned, and
+        // the two are joined at the end - description first, text after it.
+        var readText: String? = null
+        var sparse = false
+        var readMode = Ocr.AUTO
         if (screen) {
-            val textMode = Ocr.mode(context)
-            if (textMode != Ocr.MODEL) {
+            readMode = Ocr.mode(context)
+            if (readMode != Ocr.MODEL) {
                 val readStartedAt = System.currentTimeMillis()
                 val read = withContext(Dispatchers.IO) { Ocr.read(context, jpeg) }
                 val readMs = read?.ms ?: (System.currentTimeMillis() - readStartedAt)
@@ -36,17 +47,23 @@ object Sight {
                     context,
                     "sight: ocr used=" + (read != null) + " chars=" + (read?.chars ?: 0) + " ms=" + readMs +
                         " coverage=" + String.format(java.util.Locale.US, "%.2f", read?.coverage ?: 0.0) +
-                        " confidence=" + (read?.confidence ?: 0) + " mode=" + textMode,
+                        " confidence=" + (read?.confidence ?: 0) + " mode=" + readMode,
                 )
                 if (read != null && read.chars >= Ocr.MIN_CHARS) {
-                    onAnswer?.invoke(read.text, true)
-                    val note = if (read.coverage < Ocr.SPARSE) " وفي الشاشة عناصر بلا نص." else ""
-                    return read.text + note
+                    readText = read.text
+                    sparse = read.coverage < Ocr.SPARSE
                 }
-                if (textMode == Ocr.OCR) {
+            }
+            // "Read the text" is his own setting: then the text is the whole answer, as before.
+            if (readMode == Ocr.OCR) {
+                val only = readText
+                if (only == null) {
                     Trace.event(context, "sight: ocr found no text and the mode is OCR")
                     return "ما في نص بالشاشة."
                 }
+                Trace.event(context, "sight: ocr only mode, chars=" + only.length)
+                onAnswer?.invoke(only, true)
+                return both(null, only, sparse)
             }
         }
         val mode = Describe.mode(context)
@@ -63,7 +80,7 @@ object Sight {
         )
         Trace.event(
             context,
-            "sight: mode=" + mode + " side=" + side + " sent=" + (if (screen) "screen" else "camera") +
+            "sight: mode=" + mode + " side=" + side + " sent=" + (if (screen) "screen" else "camera") + " prompt=describe" +
                 " online=" + online + " model=" + modelReady +
                 " cloudFirst=" + cloudFirst + " detailed=" + detailed,
         )
@@ -71,9 +88,10 @@ object Sight {
         var lastCode = 0
         if (side == Describe.CLOUD) {
             val startedAt = System.currentTimeMillis()
-            // The mode goes with the frame: a camera frame is never sent as a screen, or the worker
-            // answers the "read the text" prompt and truthfully says there is none.
-            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg, screen = screen) }
+            // Always the describe prompt: the worker knows "describe" and "find", and anything
+            // else it does not recognise falls back to "read all the printed text" - which is
+            // exactly how a screen came back as text with no description at all.
+            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg) }
             Trace.event(
                 context,
                 "sight: cloud ms=" + (System.currentTimeMillis() - startedAt) +
@@ -93,8 +111,8 @@ object Sight {
                         "sight: cloud answer accepted lang=" +
                             (if (Arabic.hasArabic(clean)) "ar" else "other") + " chars=" + clean.length,
                     )
-                    onAnswer?.invoke(clean, false)
-                    return clean
+                    onAnswer?.invoke(readText ?: clean, readText != null)
+                    return both(clean, readText, sparse)
                 }
                 // Only three answers are turned away now: nothing, no letters, or the model
                 // refusing the job. Anything else is the screen's own text and is spoken, so the
@@ -112,12 +130,16 @@ object Sight {
             fellBack = true
         }
         if (!modelReady) {
+            if (readText != null) return both(null, readText, sparse)
             return if (screen) "ما في نموذج وصف على الجهاز، وما وصل وصف من الإنترنت." else CAMERA_FAILED
         }
         if (!Translation.isReady(context)) {
             val prepared = withContext(Dispatchers.IO) { Translation.prepare(context) }
             Trace.event(context, "sight: translator prepare ok=" + prepared)
-            if (!prepared) return if (screen) "المترجم غير جاهز، فما قدرت أصف الشاشة." else CAMERA_FAILED
+            if (!prepared) {
+                if (readText != null) return both(null, readText, sparse)
+                return if (screen) "المترجم غير جاهز، فما قدرت أصف الشاشة." else CAMERA_FAILED
+            }
         }
         val startedAt = System.currentTimeMillis()
         var english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, screen = detailed) }
@@ -139,12 +161,19 @@ object Sight {
         val cleaned = Arabic.trimIncomplete(
             Arabic.cleanEnglish(Arabic.stripNoise(english)).let { if (detailed) it else Arabic.firstSentence(it) },
         )
-        if (!Arabic.usable(cleaned)) return if (screen) "ما قدرت أصف هذه الشاشة." else CAMERA_FAILED
+        if (!Arabic.usable(cleaned)) {
+            if (readText != null) return both(null, readText, sparse)
+            return if (screen) "ما قدرت أصف هذه الشاشة." else CAMERA_FAILED
+        }
         val arabic = withContext(Dispatchers.IO) { Translation.translate(context, cleaned) }
-        if (arabic.isNullOrBlank()) return if (screen) "ما قدرت أترجم وصف الشاشة." else CAMERA_FAILED
+        if (arabic.isNullOrBlank()) {
+            if (readText != null) return both(null, readText, sparse)
+            return if (screen) "ما قدرت أترجم وصف الشاشة." else CAMERA_FAILED
+        }
         val text = Arabic.cleanArabic(Arabic.arabize(arabic))
         if (!Arabic.speaksArabic(text)) {
             Trace.event(context, "sight: phone answer rejected reason=" + (Arabic.rejectReason(text) ?: "unknown"))
+            if (readText != null) return both(null, readText, sparse)
             return if (screen) "ما قدرت أصف هذه الشاشة." else CAMERA_FAILED
         }
         // He is told which side answered, once, in the same sentence: no second utterance.
@@ -161,8 +190,26 @@ object Sight {
                 Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
             else -> ""
         }
-        onAnswer?.invoke(text, false)
-        return why + text
+        onAnswer?.invoke(readText ?: text, readText != null)
+        return why + both(text, readText, sparse)
+    }
+
+    /**
+     * The one sentence he hears: the description, then the screen's own text under a short label.
+     *
+     * Either half alone is still a whole answer - a screen with no readable text is described, and
+     * a screen whose description failed still has its text spoken - but when both exist he gets
+     * both, which is what he asked for: what is on the screen, and the words on it.
+     */
+    internal fun both(description: String?, read: String?, sparse: Boolean): String {
+        val text = read?.trim().orEmpty()
+        val note = if (sparse) " وفي الشاشة عناصر بلا نص." else ""
+        val said = description?.trim().orEmpty()
+        return when {
+            said.isEmpty() -> text + note
+            text.isEmpty() -> said
+            else -> said + "\n" + TEXT_LABEL + text + note
+        }
     }
 
     /** A bitmap as JPEG bytes small enough to send and sharp enough to read. */

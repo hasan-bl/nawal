@@ -125,6 +125,12 @@ class MainActivity : ComponentActivity() {
 
     private var capture: ImageCapture? = null
     private var previewView: PreviewView? = null
+
+    /** The guide's own state: on only while he is photographing a page, so it costs nothing else. */
+    @Volatile private var guideActive = false
+    @Volatile private var guideReading: Guide.Reading? = null
+    private var guideThumb: ByteArray? = null
+    private val analysisExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var status by mutableStateOf("جاهز")
     private var running by mutableStateOf(false)
     private var localOn by mutableStateOf(false)
@@ -274,12 +280,19 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Before anything else: a death must leave a stack, and the last one must be sent.
+        Crash.install(this)
         super.onCreate(savedInstanceState)
         Trace.mark(this, "onCreate")
         A11y.report(this)
         // He asked for the text-reading switch to leave the main screen: the value is fixed at
         // "تلقائي" once, and the switch itself now lives in settings.
         Ocr.pinAutoOnce(this)
+        // One line, in the background, about the model that is really on this phone: he asked for
+        // a local check that the 450M file is the fixed one and not its broken namesake.
+        Thread({
+            runCatching { Local.reportHashOnce(applicationContext) }
+        }, "basira-model-hash").start()
         // If anything ever escapes, the trace carries the class, the message and the top frames,
         // so the next report says what happened instead of going quiet.
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -610,7 +623,7 @@ class MainActivity : ComponentActivity() {
                     ScreenShortcut.setEnabled(context, on)
                     Trace.event(context, "press: screen-keys " + on)
                     val line = if (on) {
-                        "اختصارات الصوت مفتوحة: ضغطتان على رفع الصوت تشرح الشاشة، وضغطتان على خفض الصوت تفتح الكاميرا."
+                        "اختصارات الصوت مفتوحة: ضغطة مطوّلة على رفع الصوت تشرح الشاشة، وضغطة مطوّلة على خفض الصوت تفتح الكاميرا. والضغط القصير يغيّر الصوت خطوة واحدة بصمت."
                     } else {
                         "اختصارات الصوت موقوفة. أزرار الصوت رجعت للصوت فقط."
                     }
@@ -1244,6 +1257,24 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("الإعدادات", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
+            // The phone's own memory, so the size of the next model can be chosen by measurement
+            // and not by guess.
+            val totalRam = remember {
+                runCatching {
+                    val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE)
+                        as android.app.ActivityManager
+                    val info = android.app.ActivityManager.MemoryInfo()
+                    manager.getMemoryInfo(info)
+                    info.totalMem
+                }.getOrDefault(0L)
+            }
+            val ramLine = if (totalRam <= 0L) {
+                "رام الجهاز: غير معروف"
+            } else {
+                "رام الجهاز: " + String.format(java.util.Locale.US, "%.1f", totalRam / 1073741824.0) +
+                    " غيغابايت (" + (totalRam / 1048576L) + " ميغابايت)"
+            }
+            LaunchedEffect(Unit) { Trace.event(context, "settings: " + ramLine) }
             Text(
                 text = "قراءة النص: " + Ocr.label(context),
                 color = Color.White,
@@ -1275,6 +1306,32 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("قراءة النص: " + Ocr.label(context), fontSize = 18.sp)
             }
+            Button(
+                onClick = {
+                    val next = !GuideAuto.on(context)
+                    GuideAuto.set(context, next)
+                    Trace.event(context, "press: guide-auto " + next)
+                    val line = if (next) {
+                        "التصوير التلقائي: مفعّل. يلتقط عندما تكون الورقة واضحة، ويقول لك ماذا ينقص."
+                    } else {
+                        "التصوير التلقائي: موقوف. يوجّهك بالصوت ثم يلتقط بعد لحظة."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "التصوير التلقائي: مفعّل أو موقوف"
+                    stateDescription = GuideAuto.label(context)
+                },
+            ) { Text("التصوير التلقائي: " + GuideAuto.label(context), fontSize = 18.sp) }
+            // The memory line sits last, after the switch he comes here for: a blind reader should
+            // hear the thing he opened the screen to change first, not a number about the phone.
+            Text(
+                text = ramLine,
+                color = Color.White,
+                fontSize = 18.sp,
+                modifier = Modifier.semantics { contentDescription = ramLine },
+            )
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -1928,24 +1985,39 @@ class MainActivity : ComponentActivity() {
 
     /** Opens the camera and waits until it is bound. False means it could not be opened. */
     private suspend fun openCameraAndWait(): Boolean {
-        val view = previewView ?: run {
-            status = "الكاميرا لم تجهز بعد"
-            Trace.mark(this, "open-camera: no preview view")
-            return false
-        }
-        Trace.mark(this, "open-camera: start")
+        // A preview is a convenience, not a requirement. The reader screen has no PreviewView, and
+        // asking for one there is what left "صوّر واقرأ" doing nothing at all: the old code gave up
+        // before it ever asked CameraX for the camera.
+        val view = previewView?.takeIf { it.isAttachedToWindow }
+        Trace.mark(this, "open-camera: start preview=" + (view != null))
         return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
             val future = ProcessCameraProvider.getInstance(this)
             future.addListener({
                 val ok = runCatching {
                     val provider = future.get()
-                    val preview = Preview.Builder().build()
-                    preview.surfaceProvider = view.surfaceProvider
                     val imageCapture = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                         .build()
+                    // Whatever was bound before is released first: one camera, one binding.
                     provider.unbindAll()
-                    val bound = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                    // The guide reads the brightness plane the camera already produces: no
+                    // decoding, no second camera, and nothing at all while it is switched off.
+                    val analysis = androidx.camera.core.ImageAnalysis.Builder()
+                        .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(analysisExecutor) { frame -> onFrame(frame) }
+                    val bound = if (view != null) {
+                        val preview = Preview.Builder().build()
+                        preview.surfaceProvider = view.surfaceProvider
+                        provider.bindToLifecycle(
+                            this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture, analysis,
+                        )
+                    } else {
+                        Trace.mark(this, "open-camera: no preview, capture only")
+                        provider.bindToLifecycle(
+                            this, CameraSelector.DEFAULT_BACK_CAMERA, imageCapture, analysis,
+                        )
+                    }
                     camera = bound
                     capture = imageCapture
                     val flash = runCatching { bound.cameraInfo.hasFlashUnit() }.getOrDefault(false)
@@ -2581,22 +2653,161 @@ class MainActivity : ComponentActivity() {
                 return@withLock
             }
             status = "أقرأ النص"
-            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: run {
-                Trace.event(this, "reader: camera shoot failed")
+            val candidates = guidedRead(imageCapture)
+            if (candidates.isEmpty()) {
                 status = "تعذّر التصوير. جرّب «اختر صورة من المعرض»."
                 spoken = status
                 Speak.say(this, status)
                 return@withLock
             }
-            val raw = withContext(Dispatchers.IO) { file.readBytes() }
-            file.delete()
-            // The description's upload edge (192 by default) is for a picture sent to a model. A
-            // page read on the phone needs its pixels: shrinking to 192 first made every letter a
-            // smudge, and that is what "التعرف على الحروف سيء" was.
-            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, READ_EDGE, 92) }
-            Trace.event(this@MainActivity, "reader: camera bytes=" + bytes.size + " from=" + raw.size)
-            val read = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
+            // The best photograph first; if it reads too little, the second is tried before giving up.
+            var read: Ocr.Read? = null
+            for ((index, bytes) in candidates.withIndex()) {
+                val attempt = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
+                Trace.event(
+                    this@MainActivity,
+                    "reader: camera try=" + (index + 1) + " chars=" + (attempt?.chars ?: 0) +
+                        " bytes=" + bytes.size,
+                )
+                if (read == null || (attempt != null && attempt.chars > (read?.chars ?: 0))) read = attempt
+                if (attempt != null && attempt.chars >= Ocr.MIN_CHARS) {
+                    read = attempt
+                    break
+                }
+            }
             deliverRead(read, "camera")
+        }
+    }
+
+    /** One frame from the camera, measured on the brightness plane. Cheap and disposable. */
+    private fun onFrame(proxy: androidx.camera.core.ImageProxy) {
+        try {
+            if (!guideActive) return
+            val plane = proxy.planes[0]
+            val buffer = plane.buffer
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            val measured = Guide.measure(
+                bytes,
+                proxy.width,
+                proxy.height,
+                plane.rowStride,
+                plane.pixelStride,
+                guideThumb,
+            )
+            guideThumb = measured.second
+            guideReading = measured.first
+        } catch (failure: Throwable) {
+            Trace.mark(this, "guide: frame failed " + failure.javaClass.simpleName)
+        } finally {
+            runCatching { proxy.close() }
+        }
+    }
+
+    /**
+     * The page, photographed with someone talking him through it.
+     *
+     * It watches the frame, says one short thing when the frame is wrong, waits for three good
+     * frames in a row, then takes three photographs and keeps the best. Returns the candidates to
+     * read, best first: the picture with the most detail, the most light and the least tilt.
+     */
+    private suspend fun guidedRead(imageCapture: ImageCapture): List<ByteArray> {
+        val started = System.currentTimeMillis()
+        guideReading = null
+        guideThumb = null
+        guideActive = true
+        val talker = Guide.Talker()
+        val auto = GuideAuto.on(this)
+        var frames = 0
+        var stable = 0
+        var goodSince = 0L
+        var gaveUp = false
+        var lastState = "none"
+        try {
+            while (true) {
+                delay(150)
+                val now = System.currentTimeMillis()
+                val reading = guideReading
+                if (reading != null) {
+                    frames++
+                    val state = Guide.state(reading)
+                    lastState = state.name.lowercase()
+                    if (state == Guide.State.GOOD) {
+                        stable++
+                        if (goodSince == 0L) goodSince = now
+                    } else {
+                        stable = 0
+                        goodSince = 0L
+                    }
+                    val line = talker.next(state, now)
+                    if (line != null) {
+                        Trace.mark(this, "guide: said=" + line)
+                        Speak.say(this, line)
+                    }
+                    if (state == Guide.State.GOOD && stable >= Guide.Limits.STABLE_FRAMES &&
+                        now - goodSince >= Guide.Limits.SETTLE_MS
+                    ) {
+                        break
+                    }
+                }
+                // No frames at all means the analysis never bound: the guide is blind, and a blind
+                // guide must not cost him the photograph. Take it the old way.
+                if (frames == 0 && now - started >= 2_500L) {
+                    Trace.event(this, "reader: guide blind, no frames in 2.5s")
+                    break
+                }
+                if (!auto && now - started >= 1_500L) break
+                if (now - started >= Guide.Limits.GIVE_UP_MS) {
+                    gaveUp = true
+                    break
+                }
+            }
+        } finally {
+            guideActive = false
+        }
+        if (gaveUp) {
+            Trace.event(this, "reader: guide gave up frames=" + frames + " state=" + lastState)
+            Speak.say(this, "ما لقيت ورقة واضحة")
+            return emptyList()
+        }
+        Speak.say(this, "تمام، عم آخذ الصورة")
+        val shots = ArrayList<ByteArray>()
+        for (index in 0 until Guide.Limits.SHOTS) {
+            if (index > 0) delay(Guide.Limits.SHOT_GAP_MS)
+            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: continue
+            val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
+            file.delete()
+            if (raw != null && raw.isNotEmpty()) shots.add(raw)
+        }
+        if (shots.isEmpty()) {
+            Trace.event(this, "reader: guide shots=0 frames=" + frames)
+            return emptyList()
+        }
+        val judged = shots.map { raw -> Triple(raw, Guide.measureJpeg(raw), 0.0) }
+            .map { item -> Triple(item.first, item.second, item.second?.let { Guide.score(it) } ?: -1.0) }
+        val passed = judged.filter { it.second != null && Guide.passes(it.second!!) }
+        val ordered = (if (passed.isNotEmpty()) passed else judged).sortedByDescending { it.third }
+        val chosen = ordered.first()
+        val reading = chosen.second
+        Trace.event(
+            this,
+            "reader: guide frames=" + frames + " state=" + lastState + " shots=" + shots.size +
+                " gates=[" + judged.joinToString(",") {
+                    Guide.gate(it.second ?: Guide.Reading(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)) ?: "ok"
+                } + "]" +
+                " passed=" + passed.size +
+                " pick=" + (judged.indexOf(chosen) + 1) +
+                " score=" + String.format(java.util.Locale.US, "%.2f", chosen.third) +
+                " mean=" + String.format(java.util.Locale.US, "%.0f", reading?.mean ?: -1.0) +
+                " page=" + String.format(java.util.Locale.US, "%.2f", reading?.page ?: -1.0) +
+                " tilt=" + String.format(java.util.Locale.US, "%.1f", reading?.tilt ?: -1.0) +
+                " sharp=" + String.format(java.util.Locale.US, "%.0f", reading?.sharp ?: -1.0) +
+                " ms=" + (System.currentTimeMillis() - started),
+        )
+        // The description's upload edge (192 by default) is for a picture sent to a model. A page
+        // read on the phone needs its pixels: shrinking to 192 first made every letter a smudge.
+        return ordered.take(2).mapNotNull { item ->
+            withContext(Dispatchers.IO) { Photo.shrink(item.first, READ_EDGE, 92) }
         }
     }
 

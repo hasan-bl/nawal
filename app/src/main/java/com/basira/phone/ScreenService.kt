@@ -24,8 +24,10 @@ import java.security.MessageDigest
  * continuous camera description. Both work in any app.
  *
  * It is an accessibility service for two reasons only: it can see key presses in other apps, and it
- * can take a screenshot without a media-projection dialog every time. The volume keys are never
- * consumed, so the phone's volume behaves exactly as before; the service only watches.
+ * can take a screenshot without a media-projection dialog every time.
+ *
+ * The volume keys belong to the shortcuts while the switch is on, and a short press is given back
+ * as one silent step of volume. A long press is a shortcut. See onKeyEvent.
  */
 class ScreenService : AccessibilityService() {
 
@@ -40,6 +42,9 @@ class ScreenService : AccessibilityService() {
     private var described = 0
     private var failures = 0
     private var lastHash = ""
+    private var pressedKey = 0
+    private var pressedAt = 0L
+    private var pressUsed = false
     @Volatile private var busy = false
     @Volatile private var busySince = 0L
 
@@ -48,6 +53,7 @@ class ScreenService : AccessibilityService() {
         serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
             flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         }
+        Crash.install(applicationContext)
         Speak.start(applicationContext)
         Trace.event(
             applicationContext,
@@ -67,21 +73,128 @@ class ScreenService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * The volume keys: a long press is a shortcut, a short press is one silent step of volume.
+     *
+     * His design, and it is better than the double press it replaces. A double press needed a window
+     * to know a press was not half a pair, so every press was held back 600 ms. A long press needs
+     * no window: the press is consumed on the way down, and the answer is decided by whether the
+     * finger is still on the key at the threshold.
+     *
+     * - still down at LONG_PRESS_MS: the shortcut for that key, at once, without waiting for the
+     *   finger to lift. The volume never moves, so there is no panel, no tone and nothing for
+     *   Jieshuo to read;
+     * - lifted before it: an ordinary press, so one step of volume is applied here, silently, on the
+     *   stream the phone would have used.
+     *
+     * Nothing here waits for a key repeat. The repeat timing is a system setting the maker of the
+     * phone can change, and it is not needed: one timer and the up event are enough.
+     *
+     * The price, and it is a real one: while the switch is on, no other app sees the volume keys.
+     * The steps below are the phone's own volume behaviour as far as this app can copy it.
+     */
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        // Never consumed: the volume keys keep doing what they always did.
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return false
-        if (!ScreenShortcut.enabled(this)) return false
-        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        val now = SystemClock.uptimeMillis()
-        val double = lastKey == event.keyCode && now - lastPressAt in 1..ScreenShortcut.WINDOW_MS
-        lastKey = event.keyCode
-        lastPressAt = if (double) 0L else now
-        if (!double) return false
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) onScreenShortcut() else onCameraShortcut()
-        return false
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (!ScreenShortcut.enabled(this)) {
+            // The switch went off mid-press: drop what was held and leave the keys to the phone.
+            if (pressedKey != 0) {
+                clearPress()
+                Trace.event(applicationContext, "keys: switch off, press dropped key=" + code)
+            }
+            return false
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+            // An up for a key this service never took belongs to the phone, not to us.
+            if (pressedKey != code) return false
+            val used = pressUsed
+            val held = SystemClock.uptimeMillis() - pressedAt
+            clearPress()
+            if (!used) step(code)
+            Trace.event(
+                applicationContext,
+                "keys: up key=" + code + " held=" + held + "ms shortcut=" + used,
+            )
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        if (event.repeatCount > 0) {
+            // The timer owns the long press. A repeat is swallowed and does nothing at all.
+            return true
+        }
+        // A press whose up never arrived would otherwise hold the key for ever: settle it first.
+        if (pressedKey != 0) {
+            val stale = pressedKey
+            val used = pressUsed
+            clearPress()
+            if (!used) step(stale)
+            Trace.event(applicationContext, "keys: up lost, settled key=" + stale + " shortcut=" + used)
+        }
+        pressedKey = code
+        pressedAt = SystemClock.uptimeMillis()
+        pressUsed = false
+        main.postDelayed(longPress, LONG_PRESS_MS)
+        return true
     }
 
-    /** Volume up twice: describe this screen once, or start and stop the repeat. */
+    /** The finger is still on the key at the threshold: this press is a shortcut. */
+    private val longPress = Runnable {
+        val code = pressedKey
+        if (code == 0 || pressUsed) return@Runnable
+        pressUsed = true
+        if (code == KeyEvent.KEYCODE_VOLUME_UP) {
+            Trace.event(applicationContext, "keys: long up → share")
+            onScreenShortcut()
+        } else {
+            Trace.event(applicationContext, "keys: long down → video")
+            onCameraShortcut()
+        }
+    }
+
+    private fun clearPress() {
+        pressedKey = 0
+        pressedAt = 0L
+        pressUsed = false
+        main.removeCallbacks(longPress)
+    }
+
+    /**
+     * One step of volume, the way the phone would have taken it, with nothing shown and nothing
+     * played: flags 0 means no panel and no sound.
+     *
+     * The stream is the one the key would have moved: the call in a call, the media when something
+     * is playing, the ringer otherwise.
+     */
+    private fun step(code: Int) {
+        val done = runCatching {
+            val audio = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            val stream = when {
+                audio.mode == android.media.AudioManager.MODE_IN_CALL ||
+                    audio.mode == android.media.AudioManager.MODE_IN_COMMUNICATION ->
+                    android.media.AudioManager.STREAM_VOICE_CALL
+                audio.isMusicActive -> android.media.AudioManager.STREAM_MUSIC
+                else -> android.media.AudioManager.STREAM_RING
+            }
+            val now = audio.getStreamVolume(stream)
+            val top = audio.getStreamMaxVolume(stream)
+            val delta = if (code == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
+            val next = (now + delta).coerceIn(0, top)
+            if (next != now) audio.setStreamVolume(stream, next, 0)
+            Triple(stream, delta, next)
+        }.getOrNull()
+        Trace.event(
+            applicationContext,
+            if (done == null) {
+                "keys: short step failed key=" + code
+            } else {
+                "keys: short " + (if (done.second > 0) "up" else "down") +
+                    " step=" + (if (done.second > 0) "+1" else "-1") +
+                    " vol=" + done.third + " stream=" + done.first
+            },
+        )
+    }
+
+    /** A long press of volume up: describe this screen once, or start and stop the repeat. */
     private fun onScreenShortcut() {
         if (repeating) {
             stopRepeat("stopped by the shortcut", sayIt = true)
@@ -96,8 +209,8 @@ class ScreenService : AccessibilityService() {
     }
 
     /**
-     * Volume down twice is one switch: it starts the continuous description, and the next pair
-     * stops it. Stopping never opens the app: the service reaches the live activity, cuts the
+     * A long press of volume down is one switch: it starts the continuous description, and the next
+     * long press stops it. Stopping never opens the app: the service reaches the live activity, cuts the
      * sentence in the air, releases the camera and says "وقفت".
      */
     private fun onCameraShortcut() {
@@ -154,7 +267,7 @@ class ScreenService : AccessibilityService() {
         failures = 0
         lastHash = ""
         Trace.event(applicationContext, "screen: repeat start every=" + seconds + "s")
-        Speak.say(applicationContext, "أبدأ وصف الشاشة كل " + seconds + " ثانية. اضغط رفع الصوت مرتين لتوقف.")
+        Speak.say(applicationContext, "أبدأ وصف الشاشة كل " + seconds + " ثانية. اضغط رفع الصوت ضغطة مطوّلة ليوقف.")
         step()
     }
 
@@ -367,6 +480,9 @@ class ScreenService : AccessibilityService() {
 
     companion object {
         private const val MAX_EDGE = 1280
+
+        /** A press still down at this point is a shortcut, not a step of volume. */
+        private const val LONG_PRESS_MS = 600L
 
         /** How long a capture may be "busy" before the next press is allowed through anyway. */
         private const val BUSY_LIMIT_MS = 30_000L

@@ -301,7 +301,9 @@ object Photo {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
             var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge * 2) sample *= 2
+            // No larger than the edge asked for. Decoding at twice the edge and then scaling is
+            // what turned a photographed page into a 48 MB bitmap beside a 450M model.
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
             val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
                 ?: return jpeg

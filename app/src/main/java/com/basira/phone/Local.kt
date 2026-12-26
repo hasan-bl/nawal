@@ -181,6 +181,35 @@ object Local {
         )
     }
 
+    /**
+     * One line about the model that is actually on the phone: its name, its size and its hash.
+     *
+     * He asked for a local check with no network and no interface: the hash says whether the file
+     * is the fixed 450M and not its broken namesake, which has exactly the same size. It runs once
+     * per installed file - the hash is remembered against the file's size and date - because
+     * reading four hundred megabytes on every start would cost him a second he did not ask for.
+     */
+    fun reportHashOnce(context: Context) {
+        val model = current(context)
+        val file = File(dir(context), model.file)
+        if (!file.isFile) {
+            Trace.event(context, "model: hash skipped, no file for " + model.id)
+            return
+        }
+        val store = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+        val stamp = file.length().toString() + ":" + file.lastModified()
+        if (store.getString("hash_stamp", "") == stamp) return
+        val started = System.currentTimeMillis()
+        val hash = runCatching { sha256(file) }.getOrNull() ?: return
+        val ms = System.currentTimeMillis() - started
+        store.edit().putString("hash_stamp", stamp).apply()
+        Trace.event(
+            context,
+            "model: on phone id=" + model.id + " size=" + file.length() + " sha256=" + hash +
+                " expected=" + model.sha256 + " match=" + (hash == model.sha256) + " ms=" + ms,
+        )
+    }
+
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
