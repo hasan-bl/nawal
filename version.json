@@ -1,8 +1,8 @@
 {
-  "versionCode": 185,
-  "versionName": "2.10.10",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.10/Nawal-2.10.10.apk",
-  "size": 83172008,
-  "sha256": "d38a78beb99a21a6b44f6b65eb8566a547eab195759a37026a8bd8d4af181b35",
-  "notes": "الموديل العربي الأدق (tessdata_best) افتراضياً، والأسرع خيار من «دقة القراءة: أدق / أسرع». كلاهما غير مضغوط في الحزمة."
+  "versionCode": 186,
+  "versionName": "2.10.11",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.11/Nawal-2.10.11.apk",
+  "size": 83175464,
+  "sha256": "c2017f09fcf3641e775894dae0d61668546e95c0a173cb9692bff585bedb8f9c",
+  "notes": "إطار الكاميرا يُرسل ككاميرا دائماً. جواب «لا يوجد نص» مرفوض في الكاميرا. الإطار الداكن يُقال عنه «الصورة معتمة» ولا يُرسل، والجواب الأقصر من 15 حرفاً لا يُنطق في الوصف المستمر."
 }
