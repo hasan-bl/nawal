@@ -48,6 +48,7 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var capture: ImageCapture? = null
     private var loop: Job? = null
     private var shots = 0
+    private var lastDarkAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -176,17 +177,35 @@ class CameraLoopService : Service(), LifecycleOwner {
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
         file.delete()
         if (bytes.isEmpty()) return
-        if (Photo.meanLuminance(bytes) < 22 || Photo.detail(bytes) < 3) {
-            Trace.mark(this, "loop service: frame too dark or flat")
+        val luminance = Photo.meanLuminance(bytes)
+        val detail = Photo.detail(bytes)
+        if (luminance < 22 || detail < 3) {
+            // A dark frame is not described and not sent: the answer would be invented. He is told
+            // once a minute, not on every frame, or the loop turns into a voice in the dark.
+            Trace.event(
+                this,
+                "loop service: frame dark luminance=" + luminance + " detail=" + detail +
+                    " sent=none shot=" + shots,
+            )
+            if (System.currentTimeMillis() - lastDarkAt > DARK_LINE_MS) {
+                lastDarkAt = System.currentTimeMillis()
+                Speak.sayTimed(this, "الصورة معتمة، قرّب أو أضف ضوءاً") { }
+            }
             return
         }
         val line = runCatching { Sight.describe(this, bytes) }.getOrNull().orEmpty()
         Trace.event(
             this,
             "loop service: shot=" + shots + " ms=" + (System.currentTimeMillis() - startedAt) +
-                " bytes=" + bytes.size + " chars=" + line.length,
+                " bytes=" + bytes.size + " sent=camera code=" + Net.lastCode + " chars=" + line.length,
         )
-        if (line.isNotBlank()) Speak.sayTimed(this, line) { }
+        // A sentence of a few letters is not a description: it is a slip, and speaking it teaches
+        // him to distrust the loop. The next frame is taken instead.
+        if (line.trim().length < SHORT_LINE) {
+            Trace.event(this, "loop service: answer too short, not spoken chars=" + line.trim().length)
+            return
+        }
+        Speak.sayTimed(this, line) { }
     }
 
     override fun onDestroy() {
@@ -205,6 +224,12 @@ class CameraLoopService : Service(), LifecycleOwner {
     companion object {
         const val ACTION_STOP = "com.basira.phone.STOP_LOOP"
         private const val CHANNEL = "basira-loop"
+
+        /** The shortest answer worth saying in the loop: below this it is a slip, not a sentence. */
+        private const val SHORT_LINE = 15
+
+        /** How often the dark-frame line may be said: once a minute at most. */
+        private const val DARK_LINE_MS = 60_000L
         private const val NOTIFICATION_ID = 41
 
         @Volatile var instance: CameraLoopService? = null

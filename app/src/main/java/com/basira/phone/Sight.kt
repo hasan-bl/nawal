@@ -13,6 +13,9 @@ import kotlinx.coroutines.withContext
  */
 object Sight {
 
+    /** What he hears when a camera frame cannot be described: never a sentence about a screen. */
+    private const val CAMERA_FAILED = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
+
     suspend fun describe(
         context: Context,
         jpeg: ByteArray,
@@ -60,14 +63,17 @@ object Sight {
         )
         Trace.event(
             context,
-            "sight: mode=" + mode + " side=" + side + " online=" + online + " model=" + modelReady +
+            "sight: mode=" + mode + " side=" + side + " sent=" + (if (screen) "screen" else "camera") +
+                " online=" + online + " model=" + modelReady +
                 " cloudFirst=" + cloudFirst + " detailed=" + detailed,
         )
         var fellBack = false
         var lastCode = 0
         if (side == Describe.CLOUD) {
             val startedAt = System.currentTimeMillis()
-            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg, screen = true) }
+            // The mode goes with the frame: a camera frame is never sent as a screen, or the worker
+            // answers the "read the text" prompt and truthfully says there is none.
+            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg, screen = screen) }
             Trace.event(
                 context,
                 "sight: cloud ms=" + (System.currentTimeMillis() - startedAt) +
@@ -80,7 +86,7 @@ object Sight {
                     "sight: cloud code=" + Net.lastCode + " len=" + cloud.length + " head=" + cloud.take(60),
                 )
                 val clean = Arabic.cleanArabic(Arabic.arabize(cloud.trim()))
-                val reason = Arabic.screenRejectReason(clean)
+                val reason = if (screen) Arabic.screenRejectReason(clean) else Arabic.cameraRejectReason(clean)
                 if (reason == null) {
                     Trace.event(
                         context,
@@ -105,11 +111,13 @@ object Sight {
             Describe.cloudFailed(context, Net.lastCode)
             fellBack = true
         }
-        if (!modelReady) return "ما في نموذج وصف على الجهاز، وما وصل وصف من الإنترنت."
+        if (!modelReady) {
+            return if (screen) "ما في نموذج وصف على الجهاز، وما وصل وصف من الإنترنت." else CAMERA_FAILED
+        }
         if (!Translation.isReady(context)) {
             val prepared = withContext(Dispatchers.IO) { Translation.prepare(context) }
             Trace.event(context, "sight: translator prepare ok=" + prepared)
-            if (!prepared) return "المترجم غير جاهز، فما قدرت أصف الشاشة."
+            if (!prepared) return if (screen) "المترجم غير جاهز، فما قدرت أصف الشاشة." else CAMERA_FAILED
         }
         val startedAt = System.currentTimeMillis()
         var english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, screen = detailed) }
@@ -131,13 +139,13 @@ object Sight {
         val cleaned = Arabic.trimIncomplete(
             Arabic.cleanEnglish(Arabic.stripNoise(english)).let { if (detailed) it else Arabic.firstSentence(it) },
         )
-        if (!Arabic.usable(cleaned)) return "ما قدرت أصف هذه الشاشة."
+        if (!Arabic.usable(cleaned)) return if (screen) "ما قدرت أصف هذه الشاشة." else CAMERA_FAILED
         val arabic = withContext(Dispatchers.IO) { Translation.translate(context, cleaned) }
-        if (arabic.isNullOrBlank()) return "ما قدرت أترجم وصف الشاشة."
+        if (arabic.isNullOrBlank()) return if (screen) "ما قدرت أترجم وصف الشاشة." else CAMERA_FAILED
         val text = Arabic.cleanArabic(Arabic.arabize(arabic))
         if (!Arabic.speaksArabic(text)) {
             Trace.event(context, "sight: phone answer rejected reason=" + (Arabic.rejectReason(text) ?: "unknown"))
-            return "ما قدرت أصف هذه الشاشة."
+            return if (screen) "ما قدرت أصف هذه الشاشة." else CAMERA_FAILED
         }
         // He is told which side answered, once, in the same sentence: no second utterance.
         val why = when {

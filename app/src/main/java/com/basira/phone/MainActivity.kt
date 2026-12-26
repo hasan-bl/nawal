@@ -1966,6 +1966,15 @@ class MainActivity : ComponentActivity() {
                 )
                 frameEnglish = english
                 Trace.mark(this, "local: after filter chars=" + english.length)
+                if (Arabic.noText(english)) {
+                    // "There is no text in this image" is an answer to a question we did not ask.
+                    frameStage = "gate"
+                    frameError = "model said there is no text"
+                    reportFrame()
+                    status = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
+                    spoken = status
+                    return ""
+                }
                 if (!Arabic.usable(english)) {
                     frameStage = "gate"
                     frameError = "unusable: " + rawEnglish.take(60)
@@ -2027,6 +2036,14 @@ class MainActivity : ComponentActivity() {
             frameError = "echo of the instruction"
             reportFrame()
             status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
+            spoken = status
+            return ""
+        }
+        if (Arabic.noText(finalText)) {
+            frameStage = "gate"
+            frameError = "no text answer: " + finalText.take(40)
+            reportFrame()
+            status = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
             spoken = status
             return ""
         }

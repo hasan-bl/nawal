@@ -1,6 +1,7 @@
 package com.basira.phone
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,6 +59,21 @@ class ScreenAnswerTest {
     fun aVisibleForeignWordInsideAnArabicAnswerIsKept() {
         val mixed = "الشاشة تعرض تطبيق واتساب Whatsapp وفيه رسالة من أحمد"
         assertNull(Arabic.screenRejectReason(mixed))
+    }
+
+    @Test
+    fun theNoTextAnswerIsRejectedForACameraFrame() {
+        // His loop spoke "لا يوجد نص مقروء." twenty-five times: the frame had been sent as a screen.
+        assertEquals("noText", Arabic.cameraRejectReason("لا يوجد نص مقروء."))
+        assertEquals("noText", Arabic.cameraRejectReason("لا توجد نصوص في هذه الصورة."))
+        assertEquals("noText", Arabic.cameraRejectReason("There is no text in this image."))
+        assertTrue(Arabic.noText("لا يحتوي هذا على نص"))
+    }
+
+    @Test
+    fun aRealDescriptionIsNotANoTextAnswer() {
+        assertFalse(Arabic.noText("أمامك رجل يجلس على كرسي خشبي قرب نافذة، والشمس على يمينه."))
+        assertNull(Arabic.cameraRejectReason("أمامك رجل يجلس على كرسي خشبي قرب نافذة."))
     }
 
     @Test

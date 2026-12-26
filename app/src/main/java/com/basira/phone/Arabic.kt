@@ -542,7 +542,34 @@ object Arabic {
     }
 
     /**
-     * Why a screen answer must not be spoken, by name, or null when it may be.
+     * True when the answer is the model reporting that there is no text in the picture.
+     *
+     * This is the answer a screen prompt gives to a camera frame: the frame has no writing on it,
+     * so the model truthfully says there is none, and the app spoke it as if it were a description
+     * of the street in front of him. It is not a description of anything, in either mode.
+     */
+    fun noText(text: String): Boolean {
+        val t = normalizeArabic(text)
+        if (t.isBlank()) return false
+        val arabic = listOf(
+            "لا يوجد نص", "لا توجد نصوص", "لا نص ", "لا نص.", "لا يحتوي على نص", "لا تحتوي على نص",
+            "لا ارى نص", "لا أرى نص", "لا يمكن قراءه نص", "لا يمكن قراءة نص", "لا نص مقروء",
+            "لا توجد نصوص مقروءه", "لا توجد نصوص مقروءة", "لا يوجد نص مقروء", "بلا نص",
+            "لا تظهر نصوص", "لا يظهر نص", "ليس هناك نص", "لا توجد كتابه", "لا توجد كتابة",
+        )
+        if (arabic.any { t.contains(normalizeArabic(it)) }) return true
+        // The same sentence with a word slipped in between: "لا يحتوي هذا على نص".
+        val loose = Regex("لا\\s+(يوجد|توجد|يحتوي|تحتوي|اري|أري|يظهر|تظهر|يمكن|هناك)\\s+.{0,24}?نص")
+        if (loose.containsMatchIn(t)) return true
+        val english = listOf(
+            "no text", "there is no text", "no readable text", "no visible text", "without text",
+            "does not contain text", "contains no text", "no writing",
+        )
+        return english.any { t.contains(it) }
+    }
+
+    /**
+     * Why a camera answer must not be spoken, by name, or null when it may be.
      *
      * A screen is text on glass, not a scene. The checks that keep preambles and our own
      * instruction out of a camera frame are the wrong tool here: they threw away whole correct
@@ -550,6 +577,19 @@ object Arabic {
      * the phone's vague one-line guess instead. A screen answer is judged on two things only: the
      * model is not refusing the job, and there is something in it to listen to.
      */
+    fun cameraRejectReason(text: String): String? {
+        val working = text.trim()
+        if (working.isEmpty()) return "empty"
+        if (working.none { it.isLetter() }) return "noLetters"
+        // Checked before refusal, because "there is no text" also sits in the refusal list: the
+        // name should say what the answer really was.
+        if (noText(working)) return "noText"
+        if (refusal(working)) return "refusal"
+        if (isAppEcho(working)) return "echo"
+        if (echoesInstruction(working)) return "instruction"
+        return null
+    }
+
     fun screenRejectReason(text: String): String? {
         val working = text.trim()
         if (working.isEmpty()) return "empty"
