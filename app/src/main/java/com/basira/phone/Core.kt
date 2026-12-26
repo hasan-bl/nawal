@@ -45,6 +45,20 @@ object Trace {
     }
 
     /**
+     * A line that must arrive whole: a failure, its cause, its stack.
+     *
+     * The ordinary event is cut at 160 characters to keep a report cheap, which is exactly the
+     * wrong length for a diagnosis. This one keeps up to 1200 and is posted on its own.
+     */
+    fun detail(context: Context, step: String) {
+        val line = ((System.currentTimeMillis() - startedAt) / 1000).toString() + "s " + step
+        runCatching { appendLocal(context, line) }
+        pending.add(line.take(1_200))
+        startTimer(context)
+        runCatching { executor.execute { flush(context) } }
+    }
+
+    /**
      * A ticker that drains the queue on its own. Without it a line written in the last twenty
      * seconds of a session sat on the phone until something else happened to trigger a post.
      */

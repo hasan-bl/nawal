@@ -32,6 +32,20 @@ class OcrTextTest {
     }
 
     @Test
+    fun theDataPathIsTheParentOfTessdata() {
+        // The exact bug of 2.10.7: the path handed to init was the tessdata folder itself, so
+        // Tesseract looked for tessdata/tessdata/ara.traineddata and failed in 29 ms.
+        val files = java.io.File("/data/user/0/com.basira.phone.offline/files")
+        val path = Ocr.dataPath(files)
+        val model = Ocr.modelFile(path)
+        println("TRACE datapath=" + path + " model=" + model)
+        assertEquals("ocr", path.name)
+        assertEquals("tessdata", model.parentFile!!.name)
+        assertEquals(path, model.parentFile!!.parentFile)
+        assertEquals("ara.traineddata", model.name)
+    }
+
+    @Test
     fun theThresholdIsSmallAndTheSparseShareIsSane() {
         assertEquals(6, Ocr.MIN_CHARS)
         assertEquals(0.10, Ocr.SPARSE, 0.0001)

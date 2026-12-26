@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 183
-        versionName = "2.10.8"
+        versionCode = 184
+        versionName = "2.10.9"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -66,6 +66,9 @@ android {
     androidResources {
         // A compressed .tflite cannot be memory-mapped on the phone; MediaPipe needs it raw.
         noCompress += "tflite"
+        // Tesseract opens its model from the app's files directory, never from inside the APK; it
+        // is stored uncompressed so the copy is the bytes it expects and not a zip stream.
+        noCompress += "traineddata"
     }
 }
 

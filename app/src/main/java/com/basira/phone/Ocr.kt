@@ -127,29 +127,54 @@ object Ocr {
         }.getOrDefault(source)
     }
 
+    /**
+     * The data directory Tesseract is given, and the file it reads from it.
+     *
+     * Tesseract appends "/tessdata/<lang>.traineddata" to the path it is handed, so the path must
+     * be the parent of "tessdata" and not "tessdata" itself. It was the other way round for one
+     * build, and init failed in 29 ms without saying why.
+     */
+    fun dataPath(filesDir: File): File = File(filesDir, "ocr")
+
+    fun modelFile(path: File): File = File(File(path, "tessdata"), "ara.traineddata")
+
     private fun engine(context: Context): TessBaseAPI? = synchronized(lock) {
         engine?.let { return it }
         if (engineFailed) return null
-        val data = traineddata(context)
-        if (data == null) {
+        val path = dataPath(context.filesDir)
+        val model = modelFile(path)
+        if (!copyModel(context, model)) {
             engineFailed = true
-            Trace.event(context, "ocr: arabic model missing from the app")
+            Trace.detail(context, "ocr: arabic model could not be copied from the app to " + model.absolutePath)
             return null
         }
+        diagnose(context, path, model)
         val started = System.currentTimeMillis()
-        val api = TessBaseAPI()
-        val ok = runCatching {
-            api.init(
-                data.parentFile!!.absolutePath,
-                "ara",
-                TessBaseAPI.OEM_LSTM_ONLY,
-                mapOf("preserve_interword_spaces" to "1"),
-            )
-        }.getOrDefault(false)
+        val api = try {
+            TessBaseAPI()
+        } catch (failure: Throwable) {
+            engineFailed = true
+            logFailure(context, "constructor", failure)
+            return null
+        }
+        var ok = init(context, api, path, "files")
+        if (!ok) {
+            // One more home for the model, in case the first directory is the thing it dislikes.
+            val second = dataPath(File(context.cacheDir, "ocr-second"))
+            val secondModel = modelFile(second)
+            if (copyModel(context, secondModel)) {
+                diagnose(context, second, secondModel)
+                ok = init(context, api, second, "cache")
+            }
+        }
         if (!ok) {
             engineFailed = true
             runCatching { api.recycle() }
-            Trace.event(context, "ocr: engine init failed ms=" + (System.currentTimeMillis() - started))
+            Trace.detail(
+                context,
+                "ocr: engine init failed twice ms=" + (System.currentTimeMillis() - started) +
+                    " - the reader is off for this session",
+            )
             return null
         }
         runCatching { api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO) }
@@ -158,23 +183,80 @@ object Ocr {
         api
     }
 
+    /** One init attempt, with its exception written out in full when it fails. */
+    private fun init(context: Context, api: TessBaseAPI, path: File, home: String): Boolean {
+        val started = System.currentTimeMillis()
+        val outcome = runCatching {
+            api.init(
+                path.absolutePath,
+                "ara",
+                TessBaseAPI.OEM_LSTM_ONLY,
+                mapOf("preserve_interword_spaces" to "1"),
+            )
+        }
+        val ms = System.currentTimeMillis() - started
+        val ok = outcome.getOrDefault(false)
+        if (!ok) {
+            outcome.exceptionOrNull()?.let { logFailure(context, "init-" + home, it) }
+            Trace.detail(
+                context,
+                "ocr: init returned false home=" + home + " ms=" + ms + " path=" + path.absolutePath +
+                    " model=" + modelFile(path).length() + "B",
+            )
+        }
+        return ok
+    }
+
+    /** Everything a failure needs: the exception, its cause, six frames, and where the files are. */
+    private fun logFailure(context: Context, where: String, failure: Throwable) {
+        val stack = failure.stackTrace.take(6).joinToString(" <- ") { it.toString() }
+        Trace.detail(
+            context,
+            "ocr: failed at=" + where + " type=" + failure.javaClass.name +
+                " msg=" + (failure.message ?: "none") +
+                " cause=" + (failure.cause?.let { it.javaClass.name + ":" + it.message } ?: "none"),
+        )
+        Trace.detail(context, "ocr: stack at=" + where + " " + stack.take(900))
+    }
+
+    /** The paths, the files and the native library, on three short lines the report can carry. */
+    private fun diagnose(context: Context, path: File, model: File) {
+        val natives = runCatching { context.applicationInfo.nativeLibraryDir }.getOrDefault("?")
+        val lib = File(natives, "libtesseract.so")
+        val load = runCatching { System.loadLibrary("tesseract") }
+        val list = runCatching { model.parentFile?.list()?.joinToString(",") }.getOrNull() ?: "?"
+        Trace.event(
+            context,
+            "ocr: path dp=" + path.absolutePath + " exists=" + path.exists() +
+                " tessdata=" + (model.parentFile?.exists() ?: false) + " model=" + model.exists() +
+                " bytes=" + model.length(),
+        )
+        Trace.event(context, "ocr: files in tessdata=" + list.take(80))
+        Trace.event(
+            context,
+            "ocr: native dir=" + natives + " lib=" + lib.exists() +
+                " load=" + load.isSuccess +
+                (load.exceptionOrNull()?.let { " err=" + it.javaClass.simpleName } ?: ""),
+        )
+    }
+
     /**
      * The Arabic model, carried in the app and copied out once: Tesseract reads its data from a
      * directory, and an asset is not one.
      */
-    private fun traineddata(context: Context): File? {
-        val folder = File(context.filesDir, "ocr/tessdata")
-        val file = File(folder, "ara.traineddata")
-        if (file.exists() && file.length() > 100_000) return file
-        val copied = runCatching {
-            folder.mkdirs()
+    private fun copyModel(context: Context, file: File): Boolean {
+        if (file.exists() && file.length() > 100_000) return true
+        return runCatching {
+            file.parentFile?.mkdirs()
             context.assets.open("tessdata/ara.traineddata").use { input ->
                 file.outputStream().use { output -> input.copyTo(output) }
             }
-            Trace.event(context, "ocr: model copied bytes=" + file.length())
-            file
-        }.getOrNull()
-        return copied?.takeIf { it.length() > 100_000 }
+            Trace.event(context, "ocr: model copied bytes=" + file.length() + " to=" + file.parentFile?.absolutePath)
+            file.length() > 100_000
+        }.getOrElse { failure ->
+            Trace.detail(context, "ocr: copy failed type=" + failure.javaClass.name + " msg=" + (failure.message ?: "none"))
+            false
+        }
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
