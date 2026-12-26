@@ -99,6 +99,20 @@ class ScreenService : AccessibilityService() {
      * sentence in the air, releases the camera and says "وقفت".
      */
     private fun onCameraShortcut() {
+        val service = CameraLoopService.instance
+        if (service != null) {
+            // The loop that runs with no screen: the service is the thing to stop.
+            val startedAt = System.currentTimeMillis()
+            Trace.event(applicationContext, "continuous: toggle off route=service")
+            CameraLoopService.stop(applicationContext)
+            Speak.stopSpeaking(applicationContext)
+            Speak.sayTimed(applicationContext, "وقفت") { }
+            Trace.event(
+                applicationContext,
+                "continuous: toggle off ms=" + (System.currentTimeMillis() - startedAt) + " reason=shortcut",
+            )
+            return
+        }
         if (MainActivity.loopRunning) {
             val startedAt = System.currentTimeMillis()
             val activity = MainActivity.instance
@@ -117,6 +131,10 @@ class ScreenService : AccessibilityService() {
             return
         }
         Trace.event(applicationContext, "continuous: toggle on requested")
+        // First choice: no screen at all. Android 12 and later may refuse a foreground service
+        // started from the background, and then the app opens the way it always did.
+        if (CameraLoopService.start(applicationContext)) return
+        Trace.event(applicationContext, "continuous: toggle on route=activity, service refused")
         val intent = Intent(applicationContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_START_LOOP, true)

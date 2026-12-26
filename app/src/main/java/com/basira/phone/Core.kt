@@ -962,13 +962,23 @@ object Net {
     @Volatile var lastCode: Int = 0
         private set
 
-    fun describe(context: Context, jpeg: ByteArray, mode: String = "describe"): String {
+    /**
+     * A screen is a different request from a camera frame: the worker answers it with a long
+     * detailed reading, which needs longer timeouts than a one-sentence frame.
+     */
+    private val screenClient = OkHttpClient.Builder()
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(22, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    fun describe(context: Context, jpeg: ByteArray, mode: String = "describe", screen: Boolean = false): String {
         val token = Trace.token(context) ?: return ""
         val startedAt = System.currentTimeMillis()
         Trace.mark(context, "worker: sending " + jpeg.size + " bytes")
         val body = JSONObject().apply {
             put("image", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
-            put("mode", mode)
+            put("mode", if (screen) "screen" else mode)
         }.toString().toRequestBody(JSON)
         val request = Request.Builder()
             .url(BASE)
@@ -977,7 +987,7 @@ object Net {
             .post(body)
             .build()
         return runCatching {
-            client.newCall(request).execute().use { response ->
+            (if (screen) screenClient else client).newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 lastCode = response.code
                 Trace.mark(

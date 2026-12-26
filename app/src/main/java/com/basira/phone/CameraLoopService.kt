@@ -1,0 +1,245 @@
+package com.basira.phone
+
+import android.app.Notification
+import android.app.Service
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * The continuous description with no screen at all.
+ *
+ * He asked why the camera needs the app open. It does not have to: this is a foreground service of
+ * type camera, so the phone can be locked and in his pocket and the loop keeps describing. The only
+ * thing the system insists on is the small permanent notification, which is also where the stop
+ * button lives.
+ *
+ * Android 12 and later do not let an app start a foreground service from the background. The
+ * shortcut asks anyway and catches the refusal: when the system says no, the app opens the way it
+ * always did, and the trace says which of the two happened.
+ */
+class CameraLoopService : Service(), LifecycleOwner {
+
+    /** CameraX needs an owner to bind to, and a service can be one without any activity. */
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+
+    override fun onBind(intent: Intent?): android.os.IBinder? = null
+
+    private var capture: ImageCapture? = null
+    private var loop: Job? = null
+    private var shots = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        instance = this
+        startInForeground()
+        MainActivity.loopRunning = true
+        Speak.start(this)
+        Trace.event(this, "loop service: create")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        if (intent?.action == ACTION_STOP) {
+            Trace.event(this, "loop service: stop from the notification")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (loop == null) start()
+        return START_STICKY
+    }
+
+    private fun startInForeground() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "الوصف المستمر", NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                },
+            )
+        }
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, CameraLoopService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification: Notification = Notification.Builder(this, CHANNEL)
+            .setContentTitle("الوصف المستمر شغّال")
+            .setContentText("أصف ما أمامك كل بضع ثوانٍ. اضغط إيقاف لإنهاء الوصف.")
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "إيقاف", stop).build())
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        Trace.event(this, "loop service: foreground type=camera")
+    }
+
+    private fun start() {
+        val providerFuture = ProcessCameraProvider.getInstance(this)
+        providerFuture.addListener({
+            val provider = runCatching { providerFuture.get() }.getOrNull()
+            if (provider == null) {
+                Trace.event(this, "loop service: no camera provider")
+                stopSelf()
+                return@addListener
+            }
+            val imageCapture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build()
+            val bound = runCatching {
+                provider.unbindAll()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, imageCapture)
+            }
+            if (bound.isFailure) {
+                Trace.event(this, "loop service: bind failed " + bound.exceptionOrNull()?.javaClass?.simpleName)
+                stopSelf()
+                return@addListener
+            }
+            capture = imageCapture
+            Trace.event(this, "loop service: camera bound")
+            loop = lifecycleScope.launch {
+                while (true) {
+                    val interval = LoopPrefs.seconds(this@CameraLoopService)
+                    shoot()
+                    delay(interval * 1000L)
+                }
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** One frame, described and spoken. Every failure is written and none is silent. */
+    private suspend fun shoot() {
+        val imageCapture = capture ?: return
+        val file = File(cacheDir, "loop-" + System.nanoTime() + ".jpg")
+        val startedAt = System.currentTimeMillis()
+        val taken = withContext(Dispatchers.IO) {
+            runCatching {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var ok = false
+                imageCapture.takePicture(
+                    ImageCapture.OutputFileOptions.Builder(file).build(),
+                    ContextCompat.getMainExecutor(this@CameraLoopService),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                            ok = true
+                            latch.countDown()
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            Trace.event(
+                                this@CameraLoopService,
+                                "loop service: capture error " + exception.imageCaptureError,
+                            )
+                            latch.countDown()
+                        }
+                    },
+                )
+                latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                ok
+            }.getOrDefault(false)
+        }
+        if (!taken || !file.isFile) {
+            file.delete()
+            Trace.event(this, "loop service: no frame ms=" + (System.currentTimeMillis() - startedAt))
+            return
+        }
+        shots++
+        val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrDefault(ByteArray(0)) }
+        val edge = Photo.edge(this)
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        file.delete()
+        if (bytes.isEmpty()) return
+        if (Photo.meanLuminance(bytes) < 22 || Photo.detail(bytes) < 3) {
+            Trace.mark(this, "loop service: frame too dark or flat")
+            return
+        }
+        val line = runCatching { Sight.describe(this, bytes) }.getOrNull().orEmpty()
+        Trace.event(
+            this,
+            "loop service: shot=" + shots + " ms=" + (System.currentTimeMillis() - startedAt) +
+                " bytes=" + bytes.size + " chars=" + line.length,
+        )
+        if (line.isNotBlank()) Speak.sayTimed(this, line) { }
+    }
+
+    override fun onDestroy() {
+        loop?.cancel()
+        loop = null
+        runCatching { registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP) }
+        runCatching { ProcessCameraProvider.getInstance(this).get().unbindAll() }
+        MainActivity.loopRunning = false
+        Speak.stopSpeaking(this)
+        Trace.event(this, "loop service: destroyed shots=" + shots)
+        instance = null
+        runCatching { registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY) }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.basira.phone.STOP_LOOP"
+        private const val CHANNEL = "basira-loop"
+        private const val NOTIFICATION_ID = 41
+
+        @Volatile var instance: CameraLoopService? = null
+            private set
+
+        /**
+         * Tries to start the loop with no screen at all.
+         *
+         * Returns false when the system refuses a foreground service from the background, which is
+         * the one thing Android 12 and later can do to us here. The caller then opens the app.
+         */
+        fun start(context: Context): Boolean {
+            val intent = Intent(context, CameraLoopService::class.java)
+            val started = runCatching { ContextCompat.startForegroundService(context, intent) }
+            Trace.event(
+                context,
+                "loop service: start asked ok=" + started.isSuccess +
+                    (started.exceptionOrNull()?.let { " why=" + it.javaClass.simpleName } ?: ""),
+            )
+            return started.isSuccess
+        }
+
+        fun stop(context: Context) {
+            runCatching { context.stopService(Intent(context, CameraLoopService::class.java)) }
+        }
+    }
+}
+
+/** The interval of the camera loop, shared by the activity and the service. */
+object LoopPrefs {
+    private fun prefs(context: Context) = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+
+    fun seconds(context: Context): Int = prefs(context).getInt("interval", 6).coerceIn(4, 60)
+
+    fun setSeconds(context: Context, value: Int) {
+        prefs(context).edit().putInt("interval", value.coerceIn(4, 60)).apply()
+    }
+}

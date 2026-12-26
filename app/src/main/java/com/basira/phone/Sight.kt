@@ -35,9 +35,10 @@ object Sight {
                 " cloudFirst=" + cloudFirst + " detailed=" + detailed,
         )
         var fellBack = false
+        var lastCode = 0
         if (side == Describe.CLOUD) {
             val startedAt = System.currentTimeMillis()
-            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg) }
+            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg, screen = true) }
             Trace.event(
                 context,
                 "sight: cloud ms=" + (System.currentTimeMillis() - startedAt) +
@@ -48,6 +49,7 @@ object Sight {
                 val clean = Arabic.cleanArabic(Arabic.arabize(cloud.trim()))
                 if (Arabic.speaksArabic(clean)) return clean
             }
+            lastCode = Net.lastCode
             Describe.cloudFailed(context, Net.lastCode)
             fellBack = true
         }
@@ -74,7 +76,13 @@ object Sight {
         val text = Arabic.cleanArabic(Arabic.arabize(arabic))
         if (!Arabic.speaksArabic(text)) return "ما قدرت أصف هذه الشاشة."
         // He is told which side answered, once, in the same sentence: no second utterance.
-        return if (fellBack) "بوصف على الجهاز، الإنترنت مش متاح. " + text else text
+        val why = when {
+            !fellBack -> ""
+            lastCode == 429 -> "بوصف على الجهاز، حصة الإنترنت خلصت. "
+            lastCode == 502 -> "بوصف على الجهاز، الخدمة ما ردّت. "
+            else -> "بوصف على الجهاز، الإنترنت مش متاح. "
+        }
+        return why + text
     }
 
     /** A bitmap as JPEG bytes small enough to send and sharp enough to read. */
