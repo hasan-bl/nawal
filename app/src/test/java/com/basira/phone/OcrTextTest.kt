@@ -46,6 +46,15 @@ class OcrTextTest {
     }
 
     @Test
+    fun eachQualityReadsItsOwnModel() {
+        val path = Ocr.dataPath(java.io.File("/data/user/0/com.basira.phone.offline/files"))
+        println("TRACE best=" + Ocr.modelFile(path, "ara") + " fast=" + Ocr.modelFile(path, "ara_fast"))
+        assertEquals("ara.traineddata", Ocr.modelFile(path, "ara").name)
+        assertEquals("ara_fast.traineddata", Ocr.modelFile(path, "ara_fast").name)
+        assertEquals(Ocr.modelFile(path, "ara").parentFile, Ocr.modelFile(path, "ara_fast").parentFile)
+    }
+
+    @Test
     fun theThresholdIsSmallAndTheSparseShareIsSane() {
         assertEquals(6, Ocr.MIN_CHARS)
         assertEquals(0.10, Ocr.SPARSE, 0.0001)

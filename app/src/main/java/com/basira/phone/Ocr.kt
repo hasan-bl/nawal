@@ -26,10 +26,15 @@ object Ocr {
     const val OCR = "ocr"
     const val MODEL = "model"
 
+    /** The two Arabic models he can choose between: the accurate one, and the fast one. */
+    const val BEST = "best"
+    const val FAST = "fast"
+
     data class Read(val text: String, val chars: Int, val ms: Long, val coverage: Double, val confidence: Int)
 
     private val lock = Any()
     private var engine: TessBaseAPI? = null
+    private var engineLang: String? = null
     private var engineFailed = false
 
     fun mode(context: Context): String = prefs(context).getString("text_mode", AUTO) ?: AUTO
@@ -49,6 +54,27 @@ object Ocr {
         OCR -> MODEL
         else -> AUTO
     }
+
+    /**
+     * Which Arabic model to read with.
+     *
+     * The accurate model (tessdata_best, 12.6 MB) reads a photographed page far better than the
+     * fast one (1.4 MB): on a skewed, blurred, noisy page the characters came out 54.7% right
+     * against 38.5%, and the digits 88.6% against 84.9%, at about half a second more per page on a
+     * desktop. He asked for the better engine, so that is the default and speed is the option.
+     */
+    fun quality(context: Context): String = prefs(context).getString("ocr_quality", BEST) ?: BEST
+
+    fun setQuality(context: Context, value: String) {
+        prefs(context).edit().putString("ocr_quality", value).apply()
+    }
+
+    fun qualityLabel(context: Context): String = if (quality(context) == FAST) "أسرع" else "أدق"
+
+    fun nextQuality(context: Context): String = if (quality(context) == FAST) BEST else FAST
+
+    /** The Tesseract language name: the file name without .traineddata. */
+    fun lang(context: Context): String = if (quality(context) == FAST) "ara_fast" else "ara"
 
     /** What the frame says, or null when the engine is not usable on this phone. */
     fun read(context: Context, jpeg: ByteArray): Read? {
@@ -136,14 +162,21 @@ object Ocr {
      */
     fun dataPath(filesDir: File): File = File(filesDir, "ocr")
 
-    fun modelFile(path: File): File = File(File(path, "tessdata"), "ara.traineddata")
+    fun modelFile(path: File, lang: String = "ara"): File = File(File(path, "tessdata"), lang + ".traineddata")
 
     private fun engine(context: Context): TessBaseAPI? = synchronized(lock) {
-        engine?.let { return it }
-        if (engineFailed) return null
+        val wanted = lang(context)
+        engine?.let { if (engineLang == wanted) return it }
+        if (engineFailed && engineLang == wanted) return null
+        // A different model means a different engine: the old one is closed, not reused.
+        if (engine != null && engineLang != wanted) {
+            runCatching { engine?.recycle() }
+            engine = null
+            engineFailed = false
+        }
         val path = dataPath(context.filesDir)
-        val model = modelFile(path)
-        if (!copyModel(context, model)) {
+        val model = modelFile(path, wanted)
+        if (!copyModel(context, model, wanted)) {
             engineFailed = true
             Trace.detail(context, "ocr: arabic model could not be copied from the app to " + model.absolutePath)
             return null
@@ -157,14 +190,14 @@ object Ocr {
             logFailure(context, "constructor", failure)
             return null
         }
-        var ok = init(context, api, path, "files")
+        var ok = init(context, api, path, wanted, "files")
         if (!ok) {
             // One more home for the model, in case the first directory is the thing it dislikes.
             val second = dataPath(File(context.cacheDir, "ocr-second"))
-            val secondModel = modelFile(second)
-            if (copyModel(context, secondModel)) {
+            val secondModel = modelFile(second, wanted)
+            if (copyModel(context, secondModel, wanted)) {
                 diagnose(context, second, secondModel)
-                ok = init(context, api, second, "cache")
+                ok = init(context, api, second, wanted, "cache")
             }
         }
         if (!ok) {
@@ -179,17 +212,18 @@ object Ocr {
         }
         runCatching { api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO) }
         engine = api
-        Trace.event(context, "ocr: engine ready ms=" + (System.currentTimeMillis() - started))
+        engineLang = wanted
+        Trace.event(context, "ocr: engine ready ms=" + (System.currentTimeMillis() - started) + " model=" + wanted)
         api
     }
 
     /** One init attempt, with its exception written out in full when it fails. */
-    private fun init(context: Context, api: TessBaseAPI, path: File, home: String): Boolean {
+    private fun init(context: Context, api: TessBaseAPI, path: File, lang: String, home: String): Boolean {
         val started = System.currentTimeMillis()
         val outcome = runCatching {
             api.init(
                 path.absolutePath,
-                "ara",
+                lang,
                 TessBaseAPI.OEM_LSTM_ONLY,
                 mapOf("preserve_interword_spaces" to "1"),
             )
@@ -201,7 +235,7 @@ object Ocr {
             Trace.detail(
                 context,
                 "ocr: init returned false home=" + home + " ms=" + ms + " path=" + path.absolutePath +
-                    " model=" + modelFile(path).length() + "B",
+                    " model=" + modelFile(path, lang).length() + "B",
             )
         }
         return ok
@@ -244,11 +278,11 @@ object Ocr {
      * The Arabic model, carried in the app and copied out once: Tesseract reads its data from a
      * directory, and an asset is not one.
      */
-    private fun copyModel(context: Context, file: File): Boolean {
+    private fun copyModel(context: Context, file: File, lang: String): Boolean {
         if (file.exists() && file.length() > 100_000) return true
         return runCatching {
             file.parentFile?.mkdirs()
-            context.assets.open("tessdata/ara.traineddata").use { input ->
+            context.assets.open("tessdata/" + lang + ".traineddata").use { input ->
                 file.outputStream().use { output -> input.copyTo(output) }
             }
             Trace.event(context, "ocr: model copied bytes=" + file.length() + " to=" + file.parentFile?.absolutePath)

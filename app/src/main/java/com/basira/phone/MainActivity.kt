@@ -496,6 +496,26 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
+                    val nextQuality = Ocr.nextQuality(context)
+                    Ocr.setQuality(context, nextQuality)
+                    Trace.event(context, "press: ocr-quality " + nextQuality)
+                    val line = if (nextQuality == Ocr.FAST) {
+                        "قراءة النص: أسرع، بموديل صغير."
+                    } else {
+                        "قراءة النص: أدق، بموديل العربية الكامل."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "دقة قراءة النص: أدق أو أسرع"
+                    stateDescription = Ocr.qualityLabel(context)
+                },
+            ) {
+                Text("دقة القراءة: " + Ocr.qualityLabel(context), fontSize = 18.sp)
+            }
+            Button(
+                onClick = {
                     val next = Ocr.next(context)
                     Ocr.set(context, next)
                     Trace.event(context, "press: text-mode " + next)
