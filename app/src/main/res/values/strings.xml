@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">إِبْصَار</string>
+    <string name="screen_service_description">وصف الشاشة: ضغطتان على زر الصوت تشرح لك ما على الشاشة.</string>
 </resources>

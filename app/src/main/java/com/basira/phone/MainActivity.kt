@@ -100,6 +100,15 @@ object A11y {
  */
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        /** Set by the volume-down shortcut: open the camera and start describing. */
+        const val EXTRA_START_LOOP = "start_loop"
+    }
+
+
+    /** Set when the volume-down shortcut asked for the camera loop. */
+    private var askedForLoop = false
+
     private var capture: ImageCapture? = null
     private var previewView: PreviewView? = null
     private var status by mutableStateOf("جاهز")
@@ -192,6 +201,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_LOOP, false)) {
+            Trace.event(this, "shortcut: camera loop requested again")
+            lifecycleScope.launch {
+                if (openCameraAndWait()) startLoop()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Trace.mark(this, "onCreate")
@@ -208,6 +227,7 @@ class MainActivity : ComponentActivity() {
             previousHandler?.uncaughtException(thread, error)
         }
         Speak.start(this)
+        askedForLoop = intent?.getBooleanExtra(EXTRA_START_LOOP, false) == true
         setContent {
             MaterialTheme {
                 Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
@@ -243,6 +263,17 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) { Speak.probeRate(context) }
                 }
             }
+            val prefs = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("assist_explained", false) && !AssistService.isDefault(context)) {
+                prefs.edit().putBoolean("assist_explained", true).apply()
+                val note = "جديد: وصف الشاشة. اضغط زر وصف الشاشة، وخلّي إبصار مساعد الجهاز الافتراضي، وبيوصف لك أي شاشة. وترجع لمساعد جوجل من نفس الشاشة متى شئت."
+                status = note
+                Trace.event(context, "assist: explained once")
+                lifecycleScope.launch {
+                    delay(2500)
+                    Speak.sayNext(context, note)
+                }
+            }
             hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getBoolean("a11y_hide_texts", false)
             Trace.event(context, "a11y: hide=" + (if (hideTexts) "on" else "off") + " silent=" + A11y.silenced.size)
@@ -272,6 +303,21 @@ class MainActivity : ComponentActivity() {
             intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getInt("interval", 6)
                 .coerceIn(4, 60)
+            if (askedForLoop) {
+                // Two presses of volume down, from any app: the camera opens and the loop starts.
+                Trace.event(context, "shortcut: camera loop requested")
+                pendingLoop = true
+                if (hasCameraPermission()) {
+                    lifecycleScope.launch {
+                        if (openCameraAndWait()) {
+                            pendingLoop = false
+                            startLoop()
+                        }
+                    }
+                } else {
+                    permission.launch(Manifest.permission.CAMERA)
+                }
+            }
         }
         // Back is a step, not an exit: it leaves a subscreen, stops the loop, and only then
         // leaves the app.
@@ -389,6 +435,82 @@ class MainActivity : ComponentActivity() {
                     fontSize = 18.sp,
                 )
             }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: screen-describe")
+                    val line = when {
+                        AssistService.isDefault(context) && ScreenService.enabled(context) -> {
+                            ScreenService.instance?.capture("button")
+                            "أصف الشاشة الآن"
+                        }
+                        AssistService.isDefault(context) ->
+                            "إبصار مساعد الجهاز. اضغط مطولاً على زر الطاقة، أو اسحب من زاوية الشاشة، ليصف ما عليها."
+                        else -> "لوصف الشاشة، اجعل إبصار مساعد الجهاز الافتراضي: الإعدادات، التطبيقات، التطبيقات الافتراضية، مساعد الجهاز، واختر إبصار. سيحل مكان مساعد جوجل، وترجع متى شئت من نفس الشاشة."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                    if (!AssistService.isDefault(context)) {
+                        runCatching {
+                            startActivity(android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "وصف الشاشة"
+                    stateDescription = if (AssistService.isDefault(context)) "المساعد جاهز" else "غير مفعّل"
+                },
+            ) {
+                Text(
+                    "وصف الشاشة: " + if (AssistService.isDefault(context)) "المساعد جاهز" else "غير مفعّل",
+                    fontSize = 18.sp,
+                )
+            }
+            Button(
+                onClick = {
+                    val on = !ScreenShortcut.enabled(context)
+                    ScreenShortcut.setEnabled(context, on)
+                    Trace.event(context, "press: screen-keys " + on)
+                    val line = if (on) {
+                        "اختصارات الصوت مفتوحة: ضغطتان على رفع الصوت تشرح الشاشة، وضغطتان على خفض الصوت تفتح الكاميرا."
+                    } else {
+                        "اختصارات الصوت موقوفة. أزرار الصوت رجعت للصوت فقط."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                    if (on && !ScreenService.enabled(context)) {
+                        val note = "ولازم تفعّل خدمة وصف الشاشة من إعدادات إمكانية الوصول: افتح الإعدادات، إمكانية الوصول، إبصار، وشغّلها. ما بتتعارض مع جيشو."
+                        status = note
+                        Speak.sayNext(context, note)
+                        runCatching {
+                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
+                    contentDescription = "اختصارات أزرار الصوت"
+                    stateDescription = if (ScreenShortcut.enabled(context)) "مفتوحة" else "موقوفة"
+                },
+            ) {
+                Text(
+                    "اختصارات الصوت: " + if (ScreenShortcut.enabled(context)) "مفتوحة" else "موقوفة",
+                    fontSize = 17.sp,
+                )
+            }
+            Button(
+                onClick = {
+                    val next = ScreenRepeat.next(ScreenRepeat.seconds(context))
+                    ScreenRepeat.setSeconds(context, next)
+                    Trace.event(context, "press: screen-repeat " + next)
+                    val line = if (next == ScreenRepeat.ONCE) {
+                        "وصف الشاشة المتكرر موقوف. كل ضغطة تشرح مرة واحدة."
+                    } else {
+                        "وصف الشاشة المتكرر كل " + next + " ثانية، ولا يقول شيئاً إن لم تتغير الشاشة."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("تكرار وصف الشاشة: " + ScreenRepeat.label(context), fontSize = 17.sp) }
             Button(
                 onClick = {
                     // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the

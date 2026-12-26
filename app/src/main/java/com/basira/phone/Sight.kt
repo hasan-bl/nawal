@@ -1,0 +1,79 @@
+package com.basira.phone
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * A screen, described by the same rules as a camera frame.
+ *
+ * The mode is the one he chose: the cloud when a network answers, the phone when it does not. The
+ * same gates stand between the model and his ear, because a screen deserves no less care than a
+ * street: nothing English, nothing that is the app's own interface, and one sentence.
+ */
+object Sight {
+
+    suspend fun describe(context: Context, jpeg: ByteArray): String {
+        val mode = Describe.mode(context)
+        val modelReady = Local.ready(context)
+        val online = if (mode == Describe.CLOUD) true else withContext(Dispatchers.IO) { Describe.online(context) }
+        val side = Describe.choose(mode, online, Describe.quotaSpent(context), modelReady)
+        Trace.event(
+            context,
+            "sight: mode=" + mode + " side=" + side + " online=" + online + " model=" + modelReady,
+        )
+        if (side == Describe.CLOUD) {
+            val startedAt = System.currentTimeMillis()
+            val cloud = withContext(Dispatchers.IO) { Net.describe(context, jpeg) }
+            Trace.event(
+                context,
+                "sight: cloud ms=" + (System.currentTimeMillis() - startedAt) +
+                    " chars=" + cloud.length + " code=" + Net.lastCode,
+            )
+            if (cloud.isNotBlank()) {
+                Describe.cloudAnswered()
+                val clean = Arabic.cleanArabic(Arabic.arabize(cloud.trim()))
+                if (Arabic.speaksArabic(clean)) return clean
+            }
+            Describe.cloudFailed(context, Net.lastCode)
+        }
+        if (!modelReady) return "ما في نموذج وصف على الجهاز، وما وصل وصف من الإنترنت."
+        if (!Translation.isReady(context)) {
+            val prepared = withContext(Dispatchers.IO) { Translation.prepare(context) }
+            Trace.event(context, "sight: translator prepare ok=" + prepared)
+            if (!prepared) return "المترجم غير جاهز، فما قدرت أصف الشاشة."
+        }
+        val startedAt = System.currentTimeMillis()
+        val english = withContext(Dispatchers.IO) { Local.describe(context, jpeg) }
+        Trace.event(
+            context,
+            "sight: model ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + english.length,
+        )
+        val cleaned = Arabic.trimIncomplete(Arabic.firstSentence(Arabic.cleanEnglish(Arabic.stripNoise(english))))
+        if (!Arabic.usable(cleaned)) return "ما قدرت أصف هذه الشاشة."
+        val arabic = withContext(Dispatchers.IO) { Translation.translate(context, cleaned) }
+        if (arabic.isNullOrBlank()) return "ما قدرت أترجم وصف الشاشة."
+        val text = Arabic.cleanArabic(Arabic.arabize(arabic))
+        return if (Arabic.speaksArabic(text)) text else "ما قدرت أصف هذه الشاشة."
+    }
+
+    /** A bitmap as JPEG bytes small enough to send and sharp enough to read. */
+    fun jpeg(bitmap: android.graphics.Bitmap, maxEdge: Int = 1280): ByteArray? {
+        val longest = maxOf(bitmap.width, bitmap.height)
+        val scaled = if (longest > maxEdge) {
+            val factor = maxEdge.toFloat() / longest
+            android.graphics.Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * factor).toInt().coerceAtLeast(1),
+                (bitmap.height * factor).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            bitmap
+        }
+        val out = java.io.ByteArrayOutputStream()
+        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+        if (scaled !== bitmap) scaled.recycle()
+        return out.toByteArray().takeIf { it.isNotEmpty() }
+    }
+}
