@@ -1,8 +1,8 @@
 {
-  "versionCode": 186,
-  "versionName": "2.10.11",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.11/Nawal-2.10.11.apk",
-  "size": 83175464,
-  "sha256": "c2017f09fcf3641e775894dae0d61668546e95c0a173cb9692bff585bedb8f9c",
-  "notes": "إطار الكاميرا يُرسل ككاميرا دائماً. جواب «لا يوجد نص» مرفوض في الكاميرا. الإطار الداكن يُقال عنه «الصورة معتمة» ولا يُرسل، والجواب الأقصر من 15 حرفاً لا يُنطق في الوصف المستمر."
+  "versionCode": 187,
+  "versionName": "2.11.0",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.11.0/Nawal-2.11.0.apk",
+  "size": 83225268,
+  "sha256": "6cbb7076c85874fb93a572a61fa80d3921cbca8acfecb9b42354fb32dc815438",
+  "notes": "شاشة «اقرأ نص»: تصوير أو معرض، قراءة بـOCR المحلي بلا إنترنت، جملة/فقرة/كامل، التالي والسابق وأعد وتوقف، حفظ آخر مستند ونسخه إلى الحافظة."
 }
