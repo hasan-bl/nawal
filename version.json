@@ -1,8 +1,8 @@
 {
-  "versionCode": 177,
-  "versionName": "2.10.2",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.2/Nawal-2.10.2.apk",
-  "size": 65886239,
-  "sha256": "2fa4eec48d117f63db5a99e38732547d832d0479833e9f694b902821cfce3924",
-  "notes": "لقطة الشاشة التي فيها صورة تُوصف ولا تُرفض: مطالبة تصف المحتوى أولاً، وكشف رفض مع إعادة سؤال واحدة، وسطر سجل لكل لقطة يبيّن أي مسار أجاب."
+  "versionCode": 178,
+  "versionName": "2.10.3",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.3/Nawal-2.10.3.apk",
+  "size": 65889935,
+  "sha256": "efc842292b5a29f23146214aff49c88e7149509ab765b918fa82b77bf7e89e35",
+  "notes": "علم الحصة صار بوقت انتهاء ولم يعد يورث رقماً قديماً، ولقطة الشاشة الواحدة فقط تذهب للإنترنت، والتكرار يتبع المفتاح. وزر «شو الوضع؟» يقول الحالة."
 }
