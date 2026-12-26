@@ -156,6 +156,12 @@ class MainActivity : ComponentActivity() {
     private var ttsUsed = ""
     /** A sentence owed to him after this description, never over it. */
     private var pendingNotice: String? = null
+
+    /** The thing he is looking for, in his own words: only that one is announced. */
+    private var searchTerm = ""
+
+    /** What the last thing-registration asked for: the name, or a search. */
+    private var listeningFor = ""
     /** How many sentences of the current description were already spoken while the model wrote. */
     private var streamedSpeech = 0
     private var spoken by mutableStateOf("")
@@ -540,6 +546,22 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("تكرار وصف الشاشة: " + ScreenRepeat.label(context), fontSize = 17.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: add-thing")
+                    Speak.say(context, "أضفه وسمّه")
+                    listen(context, forWhat = "thing")
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text("أضف هذا المكان", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: search-thing")
+                    Speak.say(context, "شو بتدور؟")
+                    listen(context, forWhat = "search")
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text("أبحث عن شيء: " + if (searchTerm.isBlank()) "لا شيء" else searchTerm, fontSize = 18.sp) }
             Button(
                 onClick = {
                     // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the
@@ -1273,6 +1295,111 @@ class MainActivity : ComponentActivity() {
     private val announced = HashMap<String, Int>()
 
     /** Speaks every tenth of a download, once, and says when it is complete. */
+    /**
+     * His voice, once, for a name or for a search.
+     *
+     * The system's own recogniser is used through its activity, so the phone decides which engine
+     * listens; if there is none, that is said plainly instead of doing nothing.
+     */
+    private fun listen(context: android.content.Context, forWhat: String) {
+        listeningFor = forWhat
+        val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, if (forWhat == "search") "شو بتدور؟" else "سمّه")
+        val launched = runCatching { listening.launch(intent) }
+        if (launched.isFailure) {
+            Trace.event(context, "things: no recogniser " + launched.exceptionOrNull()?.javaClass?.simpleName)
+            val line = "ما في إدخال صوتي على هذا الهاتف. جرّب من شاشة الأشخاص بالإملاء."
+            status = line
+            Speak.sayTimed(context, line) { }
+        }
+    }
+
+    private val listening = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val said = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()?.trim().orEmpty()
+        Trace.event(this, "things: heard kind=" + listeningFor + " chars=" + said.length)
+        if (said.isBlank()) {
+            Speak.sayTimed(this, "ما سمعت. جرّب مرة ثانية.") { }
+            return@registerForActivityResult
+        }
+        when (listeningFor) {
+            "search" -> {
+                searchTerm = said
+                status = "أدور على: " + said
+                Speak.sayTimed(this, "أدور على " + said + ". بقولك لما أشوفه.") { }
+                Trace.event(this, "things: searching " + said.take(30))
+            }
+            else -> lifecycleScope.launch { enrolThingInner(said) }
+        }
+    }
+
+    /**
+     * One press, five photos, one sentence: he says what it is, the phone photographs it from a few
+     * angles with one short word of guidance, and keeps the name exactly as he said it.
+     */
+    private suspend fun enrolThingInner(name: String) {
+        val imageCapture = capture
+        if (imageCapture == null) {
+            Speak.sayTimed(this, "افتح الكاميرا أولاً، ثم اضغط أضف هذا المكان.") { }
+            return
+        }
+        status = "أسجّل: " + name
+        val prompts = listOf(
+            "وجّه الكاميرا نحو الشيء",
+            "اقترب قليلاً",
+            "من زاوية ثانية",
+            "ابعد قليلاً",
+            "الصورة الأخيرة",
+        )
+        val vectors = ArrayList<FloatArray>()
+        val startedAt = System.currentTimeMillis()
+        for ((index, prompt) in prompts.withIndex()) {
+            status = prompt
+            Speak.sayTimed(this, prompt) { }
+            delay(1400)
+            val file = runCatching { shoot(imageCapture) }.getOrNull() ?: continue
+            val raw = withContext(Dispatchers.IO) { file.readBytes() }
+            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
+            file.delete()
+            val vector = withContext(Dispatchers.IO) { Things.embed(this@MainActivity, bytes) }
+            if (vector == null) {
+                Trace.event(this, "things: photo " + (index + 1) + " no vector")
+                continue
+            }
+            vectors.add(vector)
+            Trace.mark(this, "things: photo " + (index + 1) + " vectors=" + vectors.size)
+        }
+        if (vectors.size < 3) {
+            val line = "ما قدرت آخذ صور كافية. جرّب مرة ثانية وثبّت الهاتف."
+            status = line
+            Speak.sayTimed(this, line) { }
+            Trace.event(this, "things: enrol failed photos=" + vectors.size)
+            return
+        }
+        // How much the photos agree with each other: a set that disagrees was not the same thing.
+        var worst = 1f
+        var pairs = 0
+        for (a in vectors.indices) {
+            for (b in a + 1 until vectors.size) {
+                val score = Things.cosine(vectors[a], vectors[b])
+                if (score < worst) worst = score
+                pairs++
+            }
+        }
+        Things.add(this, Things.Item(java.util.UUID.randomUUID().toString(), name, vectors))
+        Trace.event(
+            this,
+            "things: saved name=" + name.take(40) + " photos=" + vectors.size + " pairs=" + pairs +
+                " agreement=" + worst + " ms=" + (System.currentTimeMillis() - startedAt),
+        )
+        val done = "حفظت: " + name
+        status = done
+        spoken = done
+        Speak.sayTimed(this, done) { }
+    }
+
     private fun speakProgress(context: android.content.Context, name: String, line: String) {
         val percent = Regex("(\\d{1,3})%").find(line)?.groupValues?.get(1)?.toIntOrNull()
         if (percent != null) {
@@ -1536,6 +1663,12 @@ class MainActivity : ComponentActivity() {
         } else {
             Speak.markDescriptionReady()
             sayDescription(this, answer)
+        }
+        val thingsLine = mergeThings(bytes)
+        if (thingsLine != null) {
+            spoken = spoken + "\n" + thingsLine
+            Trace.mark(this, "things: said " + thingsLine.take(40))
+            Speak.sayNext(this, thingsLine)
         }
         pendingNotice?.let { note ->
             pendingNotice = null
@@ -1894,6 +2027,35 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Folds the face sidecar into the frame and returns the words to say after the description. */
+    /**
+     * His own things in this frame, named with their side.
+     *
+     * Nothing is said unless the phone is sure and the runner-up is behind by the margin: a door
+     * called by the wrong name is worse than a door not called at all. While he is searching for
+     * one thing, only that one is announced, and the search ends when it is found.
+     */
+    private suspend fun mergeThings(bytes: ByteArray): String? {
+        if (!Things.enabled(this)) return null
+        val items = withContext(Dispatchers.IO) { Things.things(this@MainActivity) }
+        if (items.isEmpty()) return null
+        val match = withContext(Dispatchers.IO) { Things.match(this@MainActivity, bytes, items) } ?: return null
+        frameConf = match.score
+        Trace.event(
+            this,
+            "things: score=" + match.score + " second=" + match.runnerUp + " side=" + match.side +
+                " name=" + (match.item?.name ?: "-") + " template=" + match.template +
+                " announce=" + Things.announceThreshold(this) + " search=" + searchTerm.take(20),
+        )
+        val term = searchTerm
+        if (term.isNotBlank() && !(match.item?.name ?: "").contains(term, ignoreCase = true)) return null
+        val line = Things.line(this, match) ?: return null
+        if (term.isNotBlank()) {
+            searchTerm = ""
+            Trace.mark(this, "things: search found " + term)
+        }
+        return line
+    }
+
     private suspend fun mergeFaces(job: kotlinx.coroutines.Deferred<Vision.Frame>?): String? {
         val frame = job?.let { runCatching { it.await() }.getOrNull() } ?: return null
         frameFaces = frame.faces.size
