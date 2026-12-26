@@ -1,8 +1,8 @@
 {
-  "versionCode": 174,
-  "versionName": "2.9.2",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.9.2/Nawal-2.9.2.apk",
-  "size": 61723598,
-  "sha256": "a2b44889c66398f05aca8b991898bf2df21d153fae66ddb04d87fe3926db5511",
-  "notes": "الوصف المستمر يعمل بلا شاشة من خدمة أمامية مع إشعار وزر إيقاف، ولقطة الشاشة تُرسل بوضع screen مع مهلة أطول ورجوع واضح للجهاز عند الحصة أو انقطاع الخدمة."
+  "versionCode": 175,
+  "versionName": "2.10.0",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.0/Nawal-2.10.0.apk",
+  "size": 65871335,
+  "sha256": "80e17a8219f35effbb0f60cbedc7ce29cb0fec45abbc4844251da0ca6df167d4",
+  "notes": "أشيائي: سجّل باب بيتك أو سيارتك بصوتك، ويسمّيها لك بالجهة أثناء الوصف المستمر. الحجم زاد ٤.١٥ ميغا لعودة مُضمِّن الصور."
 }
