@@ -27,6 +27,7 @@ object Describe {
 
     private const val KEY_MODE = "describe_mode"
     private const val KEY_QUOTA_DAY = "cloud_quota_day"
+    private const val KEY_BLOCKED_UNTIL = "quota_blocked_until"
 
     fun mode(context: Context): String = normalize(prefs(context).getString(KEY_MODE, null))
 
@@ -52,6 +53,26 @@ object Describe {
         quotaSpent -> if (modelReady) DEVICE else CLOUD
         online -> CLOUD
         else -> if (modelReady) DEVICE else CLOUD
+    }
+
+    /**
+     * Which side describes a screen.
+     *
+     * One shot is the moment he wants the best answer on a still image, so it goes to the cloud
+     * whenever a network answers, whatever the general switch says. The repeat is not that moment:
+     * it follows the switch exactly, and when the switch says the phone it never touches the
+     * network and never says a word about a quota.
+     */
+    fun screenSide(
+        mode: String,
+        online: Boolean,
+        quotaSpent: Boolean,
+        modelReady: Boolean,
+        single: Boolean,
+    ): String {
+        if (!single) return choose(mode, online, quotaSpent, modelReady)
+        if (online && !quotaSpent) return CLOUD
+        return if (modelReady) DEVICE else CLOUD
     }
 
     @Volatile private var onlineAt = 0L
@@ -90,18 +111,72 @@ object Describe {
      */
     fun cloudFailed(context: Context, code: Int): String? {
         if (code == 429 || code == 403) {
-            val day = day()
-            val said = prefs(context).getString(KEY_QUOTA_DAY, "") == day
-            prefs(context).edit().putString(KEY_QUOTA_DAY, day).apply()
-            Trace.event(context, "describe: cloud quota spent code=" + code + " said=" + said)
-            return if (said) null else "خلصت حصة الوصف على الإنترنت اليوم، وسأصف على الجهاز حتى تتجدد."
+            blockQuota(context)
+            Trace.event(context, "describe: cloud quota spent code=" + code)
+            val line = once(context, "quota", "خلصت حصة الوصف على الإنترنت اليوم، وسأصف على الجهاز حتى تتجدد.")
+            return line.ifBlank { null }
         }
         offlineAt = System.currentTimeMillis()
         return null
     }
 
-    /** True when the cloud is off until tomorrow because its quota was spent. */
-    fun quotaSpent(context: Context): Boolean = prefs(context).getString(KEY_QUOTA_DAY, "") == day()
+    /**
+     * The reason the phone is describing, said once per day per reason and never again.
+     *
+     * He heard the quota sentence on every shot. A reason is worth saying the first time it changes
+     * how the app behaves, and after that it is noise in front of the description he asked for.
+     */
+    fun once(context: Context, key: String, line: String): String {
+        val day = day()
+        val saidKey = "said_" + key
+        if (prefs(context).getString(saidKey, "") == day) {
+            val count = prefs(context).getInt("suppressed_" + key, 0) + 1
+            prefs(context).edit().putInt("suppressed_" + key, count).apply()
+            Trace.mark(context, "describe: why held back key=" + key + " n=" + count)
+            return ""
+        }
+        prefs(context).edit().putString(saidKey, day).apply()
+        Trace.event(context, "describe: why said key=" + key + " day=" + day)
+        return line
+    }
+
+    /**
+     * True only while the recorded block still covers now.
+     *
+     * A flag with no end time is a flag that lies the next morning: the block is stored as the
+     * instant it ends, and a block whose instant has passed is not a block at all.
+     */
+    fun blockedNow(now: Long, blockedUntil: Long): Boolean = blockedUntil > now
+
+    /** The next local midnight after [now], as epoch milliseconds. */
+    fun midnightAfter(now: Long): Long {
+        val calendar = java.util.Calendar.getInstance()
+        calendar.timeInMillis = now
+        calendar.set(java.util.Calendar.HOUR_OF_DAY, 0)
+        calendar.set(java.util.Calendar.MINUTE, 0)
+        calendar.set(java.util.Calendar.SECOND, 0)
+        calendar.set(java.util.Calendar.MILLISECOND, 0)
+        calendar.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        return calendar.timeInMillis
+    }
+
+    /** True when the cloud is off because its quota was spent and the block has not expired. */
+    fun quotaSpent(context: Context): Boolean {
+        val until = prefs(context).getLong(KEY_BLOCKED_UNTIL, 0L)
+        val blocked = blockedNow(System.currentTimeMillis(), until)
+        Trace.mark(
+            context,
+            "describe: quota flag until=" + until + " now=" + System.currentTimeMillis() + " blocked=" + blocked,
+        )
+        return blocked
+    }
+
+    /** Records that the cloud is off until the next local midnight. */
+    fun blockQuota(context: Context) {
+        val until = midnightAfter(System.currentTimeMillis())
+        prefs(context).edit().putLong(KEY_BLOCKED_UNTIL, until).apply()
+        Trace.event(context, "describe: quota blocked until=" + until + " day=" + day())
+    }
 
     private fun day(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 

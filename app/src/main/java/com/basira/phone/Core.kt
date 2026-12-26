@@ -973,6 +973,9 @@ object Net {
         .build()
 
     fun describe(context: Context, jpeg: ByteArray, mode: String = "describe", screen: Boolean = false): String {
+        // A call that never happens must not inherit the last answer: a stale 429 from an earlier
+        // attempt was enough to convince the app the whole day's quota was gone.
+        lastCode = 0
         val token = Trace.token(context) ?: return ""
         val startedAt = System.currentTimeMillis()
         Trace.mark(context, "worker: sending " + jpeg.size + " bytes")

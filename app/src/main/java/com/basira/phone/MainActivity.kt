@@ -589,6 +589,25 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
+                    Trace.event(context, "press: status")
+                    val mode = when (Describe.mode(context)) {
+                        Describe.CLOUD -> "من الإنترنت"
+                        Describe.DEVICE -> "على الجهاز"
+                        else -> "تلقائي"
+                    }
+                    val quota = if (Describe.quotaSpent(context)) "، وحصة الإنترنت خلصت اليوم" else ""
+                    val model = if (Local.ready(context)) "منزّل" else "غير منزّل"
+                    val things = Things.things(context).size
+                    val line = "الوصف: " + mode + quota + ". النموذج " + model +
+                        ". الأشياء المسجّلة: " + things + "."
+                    status = line
+                    spoken = line
+                    Speak.sayTimed(context, line) { }
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("شو الوضع؟", fontSize = 18.sp) }
+            Button(
+                onClick = {
                     Trace.event(context, "press: add-thing")
                     Speak.say(context, "أضفه وسمّه")
                     listen(context, forWhat = "thing")

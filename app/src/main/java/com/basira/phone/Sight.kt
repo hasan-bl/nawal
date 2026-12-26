@@ -24,11 +24,13 @@ object Sight {
         val online = if (mode == Describe.CLOUD) true else withContext(Dispatchers.IO) { Describe.online(context) }
         // One screenshot is the shot he wants the best answer for: the cloud first, whatever the
         // general switch says, and the phone only as the fallback.
-        val side = if (cloudFirst && online && !Describe.quotaSpent(context) && mode != Describe.DEVICE) {
-            Describe.CLOUD
-        } else {
-            Describe.choose(mode, online, Describe.quotaSpent(context), modelReady)
-        }
+        val side = Describe.screenSide(
+            mode = mode,
+            online = online,
+            quotaSpent = Describe.quotaSpent(context),
+            modelReady = modelReady,
+            single = cloudFirst,
+        )
         Trace.event(
             context,
             "sight: mode=" + mode + " side=" + side + " online=" + online + " model=" + modelReady +
@@ -93,11 +95,16 @@ object Sight {
         if (!Arabic.speaksArabic(text)) return "ما قدرت أصف هذه الشاشة."
         // He is told which side answered, once, in the same sentence: no second utterance.
         val why = when {
-            fellBack && lastCode == 429 -> "بوصف على الجهاز، حصة الإنترنت خلصت. "
-            fellBack && lastCode == 502 -> "بوصف على الجهاز، الخدمة ما ردّت. "
-            fellBack -> "بوصف على الجهاز، الإنترنت مش متاح. "
+            fellBack && lastCode == 429 ->
+                Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
+            fellBack && lastCode == 502 ->
+                Describe.once(context, "server", "بوصف على الجهاز، الخدمة ما ردّت. ")
+            fellBack -> Describe.once(context, "offline", "بوصف على الجهاز، الإنترنت مش متاح. ")
             // The cloud was never asked because its quota for today is spent.
-            side == Describe.DEVICE && Describe.quotaSpent(context) -> "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. "
+            // Only the single shot talks about the quota: the repeat follows the switch and says
+            // nothing at all when the switch put it on the phone.
+            cloudFirst && side == Describe.DEVICE && Describe.quotaSpent(context) ->
+                Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
             else -> ""
         }
         return why + text
