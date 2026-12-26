@@ -1,8 +1,8 @@
 {
-  "versionCode": 170,
-  "versionName": "2.8.5",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.8.5/Nawal-2.8.5.apk",
-  "size": 61659398,
-  "sha256": "5c4d00153852f158b19f2a7c6c86d3446c1f37cf5dd5fcc8cb488a42a24e4b90",
-  "notes": "الوصف المختلط: تلقائي يجرّب الإنترنت بمهلة ١.٥ ثانية ثم ينتقل للجهاز بصمت. ومفتاح بثلاث حالات: تلقائي / من الإنترنت / على الجهاز."
+  "versionCode": 171,
+  "versionName": "2.9.0",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.9.0/Nawal-2.9.0.apk",
+  "size": 61704234,
+  "sha256": "d28f2ba4f00c404778c94339ecc82769a556b23493508a5a23c21966031722e5",
+  "notes": "وصف الشاشة: ضغطتان على رفع الصوت تشرح أي شاشة، وضغطتان على خفض الصوت تفتح الكاميرا. مع تكرار اختياري ٥/٦/١٠/٢٠ ثانية لا يتكلم إن لم تتغير الشاشة."
 }
