@@ -1,8 +1,8 @@
 {
-  "versionCode": 183,
-  "versionName": "2.10.8",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.8/Nawal-2.10.8.apk",
-  "size": 70803026,
-  "sha256": "2749e32054bdfb9186531e4954179ff1697885b25e04141a6e88eb1891278d8b",
-  "notes": "التقارير تحمل الإصدار الحقيقي «2.10.8 (183)». وضغطة وصف الشاشة لم تعد تختفي بلا سطر: كل مخرج يُسجَّل، والمشغول يقول «لحظة»، والعالق أكثر من ثلاثين ثانية يمرّ."
+  "versionCode": 184,
+  "versionName": "2.10.9",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.10.9/Nawal-2.10.9.apk",
+  "size": 71627822,
+  "sha256": "5942888f0d17da2582f2f24fe1eb59a8da90293212816add1b07e374600adfaf",
+  "notes": "OCR: مسار البيانات صُحّح (كان مجلد tessdata بدل والده)، والفشل يُكتب كاملاً مع مسار بديل. tessdata غير مضغوط."
 }
