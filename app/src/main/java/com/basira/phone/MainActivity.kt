@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
     private var localOn by mutableStateOf(false)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
+    /** A page is read at its own resolution: this is the largest edge the reader ever keeps. */
+    private val READ_EDGE = 2400
+
     private var readerStatus by mutableStateOf("")
     private var readerText by mutableStateOf("")
 
@@ -1357,12 +1360,18 @@ class MainActivity : ComponentActivity() {
             ) { Text("رجوع", fontSize = 20.sp) }
         }
         LaunchedEffect(Unit) {
+            // Always one line, even when the button already filled the status: a screen that opens
+            // without a trace line is a screen nobody can follow in his reports.
+            Trace.event(
+                context,
+                "reader: screen opened saved=" + (saved != null) + " chars=" + (saved?.chars ?: 0) +
+                    " sentences=" + (saved?.sentences?.size ?: 0),
+            )
             if (readerStatus.isBlank()) {
                 readerStatus = saved?.let {
                     "آخر مستند: " + it.chars + " حرفاً، " + it.sentences.size + " جملة."
                 } ?: "ما في مستند محفوظ. صوّر ورقة أو اختر صورة من المعرض."
                 readerText = saved?.text.orEmpty()
-                Trace.event(context, "reader: screen opened saved=" + (saved != null))
             }
         }
     }
@@ -2492,13 +2501,12 @@ class MainActivity : ComponentActivity() {
             }
             val raw = withContext(Dispatchers.IO) { file.readBytes() }
             file.delete()
-            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
+            // The description's upload edge (192 by default) is for a picture sent to a model. A
+            // page read on the phone needs its pixels: shrinking to 192 first made every letter a
+            // smudge, and that is what "التعرف على الحروف سيء" was.
+            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, READ_EDGE, 92) }
+            Trace.event(this@MainActivity, "reader: camera bytes=" + bytes.size + " from=" + raw.size)
             val read = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
-            Trace.event(
-                this@MainActivity,
-                "camera: ocr used=" + (read != null) + " chars=" + (read?.chars ?: 0) +
-                    " ms=" + (read?.ms ?: 0) + " confidence=" + (read?.confidence ?: 0),
-            )
             deliverRead(read, "camera")
         }
     }
@@ -2545,13 +2553,9 @@ class MainActivity : ComponentActivity() {
                 Speak.say(this, readerStatus)
                 return@withLock
             }
-            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
+            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, READ_EDGE, 92) }
+            Trace.event(this@MainActivity, "reader: gallery bytes=" + bytes.size + " from=" + raw.size)
             val read = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
-            Trace.event(
-                this@MainActivity,
-                "reader: gallery read chars=" + (read?.chars ?: 0) + " ms=" + (read?.ms ?: 0) +
-                    " confidence=" + (read?.confidence ?: 0),
-            )
             deliverRead(read, "gallery")
         }
     }
