@@ -1,8 +1,8 @@
 {
-  "versionCode": 188,
-  "versionName": "2.11.1",
-  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.11.1/Nawal-2.11.1.apk",
-  "size": 83232296,
-  "sha256": "31a88794bbb520d51076966580bfa45b85e53ea58d6a2616c63750c91cebbcfc",
-  "notes": "القارئ يقرأ الصفحة بدقتها (2400 بكسل) لا 192: تكبير إلى 2000، رمادي، Sauvola، وتصحيح ميل. خطأ الأحرف: إضاءة جيدة 1.7%، ظل 1.7% بعد 100%، ميل 1.9% بعد 4.6%."
+  "versionCode": 189,
+  "versionName": "2.11.2",
+  "url": "https://github.com/hasan-bl/nawal/releases/download/v2.11.2/Nawal-2.11.2.apk",
+  "size": 83239984,
+  "sha256": "ea5d364d78894f9e46faa5a9a8e4359c148887384314c7b4eddffcac9483707b",
+  "notes": "زر «صوّر واقرأ» يطلب إذن الكاميرا بجملة مسموعة وينفّذ الضغطة بعد الموافقة، ويقول السبب إن فشل، ويشير إلى المعرض. وإعداد قراءة النص انتقل إلى «الإعدادات» وقيمته تلقائي."
 }
