@@ -303,17 +303,27 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) { Speak.probeRate(context) }
                 }
             }
-            val prefs = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-            if (!prefs.getBoolean("assist_explained", false) && !AssistService.isDefault(context)) {
-                prefs.edit().putBoolean("assist_explained", true).apply()
-                val note = "جديد: وصف الشاشة. اضغط زر وصف الشاشة، وخلّي إبصار مساعد الجهاز الافتراضي، وبيوصف لك أي شاشة. وترجع لمساعد جوجل من نفس الشاشة متى شئت."
+            val a11yOn = ScreenService.enabled(context)
+            Trace.event(
+                context,
+                "screen: service enabled=" + a11yOn + " shortcuts=" + ScreenShortcut.enabled(context),
+            )
+            if (!a11yOn && ScreenShortcut.enabled(context)) {
+                // Android turns an accessibility service off when the app is updated. One sentence,
+                // once per launch, and the screen that fixes it, because otherwise he finds out
+                // only when the shortcut does nothing.
+                val note = "خدمة إبصار للإمكانية مشغّلة؟ لازم تشغّلها حتى يشتغل وصف الشاشة."
                 status = note
-                Trace.event(context, "assist: explained once")
+                Trace.event(context, "screen: service off after launch, asking once")
                 lifecycleScope.launch {
-                    delay(2500)
-                    Speak.sayNext(context, note)
+                    delay(2000)
+                    Speak.sayTimed(context, note) { }
+                    runCatching {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
                 }
             }
+            val prefs = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
             hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getBoolean("a11y_hide_texts", false)
             Trace.event(context, "a11y: hide=" + (if (hideTexts) "on" else "off") + " silent=" + A11y.silenced.size)
@@ -478,30 +488,33 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     Trace.event(context, "press: screen-describe")
+                    val service = ScreenService.enabled(context)
                     val line = when {
-                        AssistService.isDefault(context) && ScreenService.enabled(context) -> {
+                        service && ScreenService.instance != null -> {
                             ScreenService.instance?.capture("button")
                             "أصف الشاشة الآن"
                         }
-                        AssistService.isDefault(context) ->
-                            "إبصار مساعد الجهاز. اضغط مطولاً على زر الطاقة، أو اسحب من زاوية الشاشة، ليصف ما عليها."
-                        else -> "لوصف الشاشة، اجعل إبصار مساعد الجهاز الافتراضي: الإعدادات، التطبيقات، التطبيقات الافتراضية، مساعد الجهاز، واختر إبصار. سيحل مكان مساعد جوجل، وترجع متى شئت من نفس الشاشة."
+                        service ->
+                            "الخدمة مفعّلة لكنها غير جاهزة الآن. أغلق التطبيق وافتحه، أو أعد تشغيل الهاتف."
+                        else ->
+                            "وصف الشاشة يحتاج تشغيل خدمة إبصار من إعدادات إمكانية الوصول. سأفتحها لك: افتح إبصار، وشغّل الخدمة، وارجع."
                     }
                     status = line
                     Speak.say(context, line)
-                    if (!AssistService.isDefault(context)) {
+                    // The press is his answer to "how do I turn it on": open the screen that does it.
+                    if (!service) {
                         runCatching {
-                            startActivity(android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))
+                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         }
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "وصف الشاشة"
-                    stateDescription = if (AssistService.isDefault(context)) "المساعد جاهز" else "غير مفعّل"
+                    stateDescription = if (ScreenService.enabled(context)) "الخدمة مفعّلة" else "غير مفعّل"
                 },
             ) {
                 Text(
-                    "وصف الشاشة: " + if (AssistService.isDefault(context)) "المساعد جاهز" else "غير مفعّل",
+                    "وصف الشاشة: " + if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل",
                     fontSize = 18.sp,
                 )
             }
