@@ -308,6 +308,9 @@ class MainActivity : ComponentActivity() {
             previousHandler?.uncaughtException(thread, error)
         }
         Speak.start(this)
+        // The glasses SDK is initialised once, before anything asks it for a device. It reads its
+        // Developer-Mode keys (both 0) from the merged manifest.
+        Glasses.initialize(this)
         instance = this
         askedForLoop = intent?.getBooleanExtra(EXTRA_START_LOOP, false) == true
         setContent {
@@ -1123,6 +1126,42 @@ class MainActivity : ComponentActivity() {
                     " غيغابايت (" + (totalRam / 1048576L) + " ميغابايت)"
             }
             LaunchedEffect(Unit) { Trace.event(context, "settings: " + ramLine) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: glasses")
+                    if (!Glasses.registered()) {
+                        val line = Glasses.stateLine(context)
+                        status = line
+                        Speak.say(context, line)
+                        Glasses.register(this@MainActivity)
+                    } else {
+                        lifecycleScope.launch {
+                            status = "أصوّر بالنظارة"
+                            Speak.sayNext(context, "أصوّر بالنظارة")
+                            val raw = Glasses.photoOrNull()
+                            if (raw == null) {
+                                val line = "تعذّر التصوير بالنظارة. " + Glasses.lastError
+                                status = line
+                                Speak.say(context, line)
+                                return@launch
+                            }
+                            val edge = Photo.edge(this@MainActivity)
+                            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+                            val text = answer(bytes)
+                            if (text.isBlank()) {
+                                status = "لم يصل وصف من صورة النظارة"
+                                Speak.say(context, "لم يصل وصف من صورة النظارة")
+                            } else {
+                                status = text
+                                Speak.say(context, text)
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "النظارة: صوّر وصفاً بكاميرا النظارة"
+                },
+            ) { Text("النظارة", fontSize = 20.sp) }
             Text(
                 text = "قراءة النص: " + Ocr.label(context),
                 color = Color.White,
@@ -1189,13 +1228,21 @@ class MainActivity : ComponentActivity() {
             ) { Text(if (Local.detailed(context)) "الوصف: مفصل" else "الوصف: قصير", fontSize = 18.sp) }
             Button(
                 onClick = {
-                    val current = Photo.edge(context).toString()
-                    val next = if (current == "192") "256" else "192"
-                    Photo.setEdge(context, next)
+                    val next = when (Photo.edge(context)) {
+                        512 -> 256
+                        256 -> 196
+                        else -> 512
+                    }
+                    Photo.setEdge(context, next.toString())
                     Trace.event(context, "press: edge " + next)
-                    status = "دقة الصورة: " + next + " بكسل"
+                    val line = "دقة الصورة: " + next + " بكسل، " + Photo.edgeLabel(next) + "."
+                    status = line
+                    Speak.say(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp).semantics {
+                    contentDescription = "دقة الصورة: 512 أو 256 أو 196 بكسل"
+                    stateDescription = Photo.edgeLabel(Photo.edge(context))
+                },
             ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp) }
             Button(
                 onClick = {

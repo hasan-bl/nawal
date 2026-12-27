@@ -18,9 +18,13 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 201
-        versionName = "2.11.14"
+        versionCode = 202
+        versionName = "2.11.15"
         ndk { abiFilters += listOf("arm64-v8a") }
+        // Meta Wearables DAT in Developer Mode: app attestation is not used, so both values are
+        // the literal 0. They are placeholders because the SDK reads them from the merged manifest.
+        manifestPlaceholders["mwdat_application_id"] = "0"
+        manifestPlaceholders["mwdat_client_token"] = "0"
     }
 
     signingConfigs {
@@ -89,6 +93,11 @@ dependencies {
 
     implementation(libs.okhttp.core)
     implementation(libs.kotlinx.coroutines.android)
+
+    // Ray-Ban Meta glasses as a second camera: the DAT SDK talks to the Meta AI app over BLE and
+    // hands back frames. Same description path, same on-device model; only the source changes.
+    implementation("com.meta.wearable:mwdat-core:1.2.0")
+    implementation("com.meta.wearable:mwdat-camera:1.2.0")
 
     testImplementation("junit:junit:4.13.2")
 

@@ -9,11 +9,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The DAT SDK reaches the Meta AI app over Bluetooth; without this the session never starts. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:maxSdkVersion="30" />
 
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <package android:name="com.facebook.stella" />
+        <package android:name="com.facebook.stella_debug" />
     </queries>
 
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
@@ -24,6 +29,33 @@
         android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Nawal">
+
+        <meta-data
+            android:name="com.meta.wearable.mwdat.APPLICATION_ID"
+            android:value="${mwdat_application_id}" />
+        <meta-data
+            android:name="com.meta.wearable.mwdat.CLIENT_TOKEN"
+            android:value="${mwdat_client_token}" />
+        <meta-data
+            android:name="com.meta.wearable.mwdat.ANALYTICS_OPT_OUT"
+            android:value="true" />
+
+        <!-- The Meta AI app calls back into this activity to finish registration, so it has to be
+             exported and reachable through a URL scheme of its own. -->
+        <activity
+            android:name=".GlassesCallbackActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.Nawal">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nawal" />
+                <data android:scheme="basira" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".MainActivity"

@@ -262,10 +262,28 @@ object Photo {
     }
 
     /** The edge he chose: 384 fast, 640 default, 1024 accurate. Smaller is much faster. */
+    /**
+     * The long edge of the frame the model sees.
+     *
+     * Three sizes, his numbers: 512 for a sign across the street or small print, 256 the balance he
+     * asked to be the default, 196 the fast one for a general description. The key is unchanged, so
+     * a phone that already chose 256 stays on 256; anything else - the old 192 included - reads as
+     * the fast choice. The glasses camera reads this too, so one setting covers both cameras.
+     */
     fun edge(context: Context): Int {
-        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "192")
-        // Two choices only, so one press gets him back if a small frame is too vague.
-        return if (value == "256") 256 else 192
+        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "256")
+        return when (value) {
+            "512" -> 512
+            "256" -> 256
+            else -> 196
+        }
+    }
+
+    /** What each size is for, in the words the settings screen says out loud. */
+    fun edgeLabel(edge: Int): String = when (edge) {
+        512 -> "للنصوص البعيدة والتفاصيل الصغيرة"
+        256 -> "متوازنة، وهي الافتراضية"
+        else -> "سريعة، للوصف العام"
     }
 
     fun setEdge(context: Context, value: String) =
