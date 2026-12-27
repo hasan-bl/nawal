@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
@@ -41,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -557,20 +559,31 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Button(
                 onClick = {
                     Trace.event(context, "press: describe")
                     lifecycleScope.launch { describeOnce() }
                 },
-                modifier = Modifier.fillMaxWidth().height(72.dp),
+                modifier = Modifier.weight(1f).height(72.dp).semantics { contentDescription = "صف ما أمامي" },
             ) { Text("صف ما أمامي", fontSize = 24.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: continuous")
                     if (running) stopLoop() else startLoop()
                 },
-                modifier = Modifier.fillMaxWidth().height(72.dp),
+                modifier = Modifier.weight(1f).height(72.dp).semantics { contentDescription = if (running) "أوقف الوصف المستمر" else "صف باستمرار" },
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Button(
                 onClick = {
                     Trace.event(context, "press: read-screen")
@@ -580,7 +593,7 @@ class MainActivity : ComponentActivity() {
                     readerText = Reader.last(context)?.text.orEmpty()
                     screen = "read"
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "اقرأ نص: تصوير أو صورة من المعرض"
                 },
             ) { Text("اقرأ نص", fontSize = 18.sp) }
@@ -596,13 +609,19 @@ class MainActivity : ComponentActivity() {
                     status = if (saved.isNullOrBlank()) line else "أقرأ النص المنسوخ"
                     Speak.say(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "اسمع النص مرة تانية"
                 },
             ) {
                 Text("اسمع النص مرة تانية", fontSize = 18.sp)
             }
 
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Button(
                 onClick = {
                     // Three states, one button: he asked for the mixed mode and still wants the
@@ -632,7 +651,7 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "وصف الصورة: تلقائي أو من الإنترنت أو على الجهاز"
                     stateDescription = when (Describe.mode(context)) {
                         Describe.CLOUD -> "من الإنترنت"
@@ -663,8 +682,14 @@ class MainActivity : ComponentActivity() {
                     status = line
                     Speak.say(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(60.dp),
+                modifier = Modifier.weight(1f).height(60.dp).semantics { contentDescription = "تكرار وصف الشاشة: " + ScreenRepeat.label(context) },
             ) { Text("تكرار وصف الشاشة: " + ScreenRepeat.label(context), fontSize = 17.sp) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Button(
                 onClick = {
                     // One switch for all of it, as he asked: a blind user should not have to know
@@ -682,7 +707,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Speak.say(context, status)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "التعرف على الوجوه والأماكن والأشياء"
                     stateDescription = if (recognitionOn || Things.enabled(context)) "مفعّل" else "موقوف"
                 },
@@ -711,14 +736,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.weight(1f).height(52.dp).semantics { contentDescription = "الحصة" },
             ) { Text("الحصة", fontSize = 18.sp) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Button(
                 onClick = {
                     Trace.event(context, "press: things")
                     screen = "things"
                 },
-                modifier = Modifier.fillMaxWidth().height(72.dp).semantics {
+                modifier = Modifier.weight(1f).height(72.dp).semantics {
                     contentDescription = "أشيائي: حالة المكان، وأسماء الأشياء، والبحث، والأشخاص"
                 },
             ) { Text("أشيائي", fontSize = 24.sp) }
@@ -749,7 +780,7 @@ class MainActivity : ComponentActivity() {
                     // He cannot see the button or the light: the state is spoken, always.
                     Speak.say(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "الفلاش"
                     stateDescription = when {
                         !hasTorch -> "غير مدعوم"
@@ -759,13 +790,19 @@ class MainActivity : ComponentActivity() {
                     }
                 },
             ) { Text(if (hasTorch) torchLabel() else "الفلاش: غير مدعوم", fontSize = 18.sp) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Button(
                 onClick = {
                     Trace.event(context, "press: settings")
                     screen = "settings"
                     status = "الإعدادات"
                 },
-                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
+                modifier = Modifier.weight(1f).height(60.dp).semantics {
                     contentDescription = "الإعدادات"
                 },
             ) { Text("الإعدادات", fontSize = 20.sp) }
@@ -785,7 +822,7 @@ class MainActivity : ComponentActivity() {
                     status = line
                     Speak.say(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "مصدر الكاميرا: النظارة أو الجوال"
                     stateDescription = if (GlassesPrefs.enabled(context)) "النظارة" else "الجوال"
                 },
@@ -799,7 +836,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
+
+            }    /**
      * A short line at a quarter, a half and three quarters, with the real number in it.
      *
      * Nothing automatic beyond that: a number read every ten percent talks over the description,
@@ -1221,40 +1259,6 @@ class MainActivity : ComponentActivity() {
                     contentDescription = "الأمر الصوتي: ابحث عن شيء، أو صوّر، أو وصف"
                 },
             ) { Text("الأمر الصوتي", fontSize = 20.sp) }
-            Button(
-                onClick = {
-                    val next = !GlassesPrefs.enabled(context)
-                    GlassesPrefs.set(context, next)
-                    Trace.event(context, "press: glasses-source " + next)
-                    val line = if (next) {
-                        "مصدر الكاميرا: النظارة. الصورة والوصف المستمر من النظارة، والنظارة تبقى متصلة للصوت."
-                    } else {
-                        "مصدر الكاميرا: الجوال. النظارة تبقى متصلة للصوت وأزرارها تعمل."
-                    }
-                    status = line
-                    Speak.say(context, line)
-                },
-                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
-                    contentDescription = "مصدر الكاميرا: النظارة أو الجوال"
-                    stateDescription = if (GlassesPrefs.enabled(context)) "النظارة" else "الجوال"
-                },
-            ) {
-                Text(
-                    if (GlassesPrefs.enabled(context)) "المصدر: النظارة" else "المصدر: الجوال",
-                    fontSize = 18.sp,
-                )
-            }
-            Text(
-                text = "قراءة النص: " + Ocr.label(context),
-                color = Color.White,
-                fontSize = 20.sp,
-                modifier = Modifier.silent(),
-            )
-            Text(
-                text = "تلقائي: يقرأ النص إن وجده، ويصف المشهد إن لم يجد. OCR: يقرأ فقط. النموذج: يصف فقط.",
-                color = Color.White,
-                fontSize = 17.sp,
-            )
             Button(
                 onClick = {
                     val next = Ocr.next(context)
@@ -2705,7 +2709,9 @@ class MainActivity : ComponentActivity() {
         listenToGlasses()
         Trace.event(this, "glasses: shooting, " + Glasses.devModeLine(this))
         status = "أصوّر بالنظارة"
-        Speak.sayNext(this, "أصوّر بالنظارة")
+        // Inside the loop this is said once when the loop starts, never on every frame: a sentence
+        // per frame talks over the descriptions it is announcing.
+        if (!preferVideoFrame) Speak.sayNext(this, "أصوّر بالنظارة")
         val raw = if (preferVideoFrame) videoFrame() else Glasses.photoOrNull()
         if (raw == null) {
             val failed = "تعذّر التصوير بالنظارة. " + Glasses.lastError
@@ -3198,6 +3204,8 @@ class MainActivity : ComponentActivity() {
         lastSpoken = ""
         rateWarned = false
         status = "بدأ الوصف المستمر، صورة كل " + intervalSec + " ثوانٍ"
+        // One announcement at the start, and nothing per frame after it.
+        Speak.sayNext(this, "بدأ الوصف المستمر")
         Trace.event(this, "loop: start interval=" + intervalSec)
         val heat = LoopGuard(this) { line -> Speak.sayTimed(this, line) { } }
         loop = lifecycleScope.launch {
