@@ -177,19 +177,65 @@ object Glasses {
             return@withLock null
         }
         val jpeg = when (data) {
-            is PhotoData.Bitmap -> {
-                val out = ByteArrayOutputStream()
-                data.bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                out.toByteArray()
+            is PhotoData.Bitmap -> Images.jpeg(data.bitmap) ?: run {
+                lastError = "تعذّر تحويل صورة النظارة"
+                Trace.event(context, "glasses: bitmap compress failed")
+                return@withLock null
             }
             else -> {
-                lastError = "صيغة صورة النظارة غير مدعومة"
-                Trace.event(context, "glasses: unsupported photo " + data.javaClass.simpleName)
-                return@withLock null
+                // HEIC today, anything tomorrow: read the bytes and let the decoder decide. The
+                // glasses return HEIC, and 2.11.18 threw that photo away as unsupported.
+                val raw = photoBytes(data)
+                if (raw == null) {
+                    lastError = "لم أستطع قراءة صورة النظارة"
+                    Trace.event(context, "glasses: no bytes in " + data.javaClass.simpleName)
+                    return@withLock null
+                }
+                val format = Images.sniff(raw)
+                Trace.event(
+                    context,
+                    "glasses: photo format=" + format + " bytes=" + raw.size +
+                        " header=" + Images.headerHex(raw),
+                )
+                val bitmap = Images.bitmap(raw)
+                if (bitmap == null) {
+                    lastError = "تعذّر فك صورة النظارة. أعد المحاولة."
+                    Trace.event(
+                        context,
+                        "glasses: decode failed format=" + format + " header=" + Images.headerHex(raw),
+                    )
+                    return@withLock null
+                }
+                Trace.event(
+                    context,
+                    "glasses: decoded " + bitmap.width + "x" + bitmap.height + " from " + format,
+                )
+                Images.jpeg(bitmap) ?: run {
+                    lastError = "تعذّر تحويل صورة النظارة"
+                    Trace.event(context, "glasses: jpeg encode failed")
+                    return@withLock null
+                }
             }
         }
         Trace.mark(context, "glasses: photo bytes=" + jpeg.size + " ms=" + (System.currentTimeMillis() - started))
         jpeg
+    }
+
+    /**
+     * The bytes inside a photo the glasses sent.
+     *
+     * `PhotoData` is a sealed interface with exactly two shapes today: a ready Bitmap, or HEIC in a
+     * ByteBuffer. Because it is sealed, a shape added later is a compile error here rather than a
+     * photo thrown away at runtime - which is how the HEIC case was missed.
+     */
+    internal fun photoBytes(data: PhotoData): ByteArray? = when (data) {
+        is PhotoData.Bitmap -> null
+        is PhotoData.HEIC -> {
+            val buffer = data.data
+            val copy = ByteArray(buffer.remaining())
+            buffer.duplicate().get(copy)
+            copy
+        }
     }
 
     /** One live session, opened once and reused by the camera and by the voice. */
