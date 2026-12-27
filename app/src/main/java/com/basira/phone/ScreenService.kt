@@ -299,7 +299,6 @@ class ScreenService : AccessibilityService() {
             val spent = now - busySince
             if (spent < BUSY_LIMIT_MS) {
                 Trace.event(applicationContext, "screen: press ignored why=" + why + " busy=" + spent + "ms")
-                Speak.say(applicationContext, "لحظة، عم أقرأ الشاشة.")
                 return
             }
             Trace.event(applicationContext, "screen: busy stuck " + spent + "ms, taking the press anyway")

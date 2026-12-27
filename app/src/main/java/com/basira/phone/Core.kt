@@ -902,6 +902,32 @@ object Speak {
      * The description owns the voice; a name is added after it. Speaking the name with QUEUE_FLUSH
      * would chop the description in half, which is worse than the name arriving a second later.
      */
+    /**
+     * A line the interface says about itself.
+     *
+     * Silent while a screen reader is running: the reader already announces the control he touched,
+     * and two voices saying the same thing is noise. The description, the screen share and the
+     * continuous loop never come through here - they always use the app's own voice.
+     */
+    fun ui(context: Context, text: String): Boolean {
+        if (readerActive(context)) return false
+        say(context, text)
+        return true
+    }
+
+    fun uiNext(context: Context, text: String): Boolean {
+        if (readerActive(context)) return false
+        sayNext(context, text)
+        return true
+    }
+
+    /** True when touch exploration is on, which is how a screen reader drives the phone. */
+    fun readerActive(context: Context): Boolean = runCatching {
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
+            as android.view.accessibility.AccessibilityManager
+        manager.isEnabled && manager.isTouchExplorationEnabled
+    }.getOrDefault(false)
+
     fun sayNext(context: Context, text: String) {
         if (Voice.enabled(context) && Voice.say(context, text, flush = false)) return
         sayNextDirect(context, text)

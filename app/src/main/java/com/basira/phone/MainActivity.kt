@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
@@ -541,7 +544,9 @@ class MainActivity : ComponentActivity() {
                 color = Color.White,
                 fontSize = 18.sp,
                 maxLines = 2,
-                modifier = Modifier.silent(),
+                // Visual only: while a screen reader runs it announced this line during screen
+                // sharing, over what he was listening for.
+                modifier = Modifier.clearAndSetSemantics { },
             )
             // No live region anywhere in this app. The description is spoken by our own TTS and
             // nothing else is announced by itself: his screen reader reads a line only when he
@@ -555,9 +560,11 @@ class MainActivity : ComponentActivity() {
             )
             // Thirteen controls do not fit on one phone screen: without this, the last four
             // (voice, downloads, update, log) sat below the edge and could not be reached at all.
-            Column(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                maxItemsInEachRow = 2,
             ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -569,14 +576,14 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: describe")
                     lifecycleScope.launch { describeOnce() }
                 },
-                modifier = Modifier.weight(1f).height(72.dp).semantics { contentDescription = "صف ما أمامي" },
+                modifier = Modifier.weight(1f).height(72.dp),
             ) { Text("صف ما أمامي", fontSize = 24.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: continuous")
                     if (running) stopLoop() else startLoop()
                 },
-                modifier = Modifier.weight(1f).height(72.dp).semantics { contentDescription = if (running) "أوقف الوصف المستمر" else "صف باستمرار" },
+                modifier = Modifier.weight(1f).height(72.dp),
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             }
             Row(
@@ -593,9 +600,7 @@ class MainActivity : ComponentActivity() {
                     readerText = Reader.last(context)?.text.orEmpty()
                     screen = "read"
                 },
-                modifier = Modifier.weight(1f).height(64.dp).semantics {
-                    contentDescription = "اقرأ نص: تصوير أو صورة من المعرض"
-                },
+                modifier = Modifier.weight(1f).height(64.dp),
             ) { Text("اقرأ نص", fontSize = 18.sp) }
             Button(
                 onClick = {
@@ -607,11 +612,9 @@ class MainActivity : ComponentActivity() {
                         saved
                     }
                     status = if (saved.isNullOrBlank()) line else "أقرأ النص المنسوخ"
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.weight(1f).height(64.dp).semantics {
-                    contentDescription = "اسمع النص مرة تانية"
-                },
+                modifier = Modifier.weight(1f).height(64.dp),
             ) {
                 Text("اسمع النص مرة تانية", fontSize = 18.sp)
             }
@@ -646,7 +649,7 @@ class MainActivity : ComponentActivity() {
                         screen = "downloads"
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                     if (next != Describe.CLOUD && modelReady && !Translation.isReady(context)) {
                         lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
                     }
@@ -667,6 +670,7 @@ class MainActivity : ComponentActivity() {
                         else -> "تلقائي"
                     },
                     fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
                 )
             }
             Button(
@@ -680,9 +684,9 @@ class MainActivity : ComponentActivity() {
                         "وصف الشاشة المتكرر كل " + next + " ثانية، ولا يقول شيئاً إن لم تتغير الشاشة."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.weight(1f).height(60.dp).semantics { contentDescription = "تكرار وصف الشاشة: " + ScreenRepeat.label(context) },
+                modifier = Modifier.weight(1f).height(60.dp),
             ) { Text("تكرار وصف الشاشة: " + ScreenRepeat.label(context), fontSize = 17.sp) }
             }
             Row(
@@ -705,18 +709,15 @@ class MainActivity : ComponentActivity() {
                     } else {
                         "التعرف على الوجوه والأماكن والأشياء: موقوف."
                     }
-                    Speak.say(context, status)
+                    Speak.ui(context, status)
                 },
-                modifier = Modifier.weight(1f).height(64.dp).semantics {
-                    contentDescription = "التعرف على الوجوه والأماكن والأشياء"
-                    stateDescription = if (recognitionOn || Things.enabled(context)) "مفعّل" else "موقوف"
-                },
+                modifier = Modifier.weight(1f).height(64.dp),
             ) {
                 Text(
                     if (recognitionOn || Things.enabled(context)) {
-                        "التعرف على الوجوه والأماكن والأشياء: مفعّل"
+                        "التعرف على الوجوه والأشياء: مفعّل"
                     } else {
-                        "التعرف على الوجوه والأماكن والأشياء: موقوف"
+                        "التعرف على الوجوه والأشياء: موقوف"
                     },
                     fontSize = 18.sp,
                 )
@@ -726,17 +727,20 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: quota")
                     lifecycleScope.launch {
                         val quota = withContext(Dispatchers.IO) { Net.quota(context) }
-                        if (quota == null) {
-                            status = "تعذّر قراءة الحصة"
-                            status = "تعذّر قراءة الحصة الآن"
+                        val line = if (quota == null) {
+                            "تعذّر قراءة الحصة الآن. تأكد من الاتصال ثم أعد المحاولة."
                         } else {
                             val (remaining, limit) = quota
-                            status = "بقي " + remaining + " من " + limit + " اليوم"
-                            status = "بقي لك " + remaining + " صورة من " + limit + " اليوم"
+                            "بقي لك " + remaining + " صورة من " + limit + " اليوم."
                         }
+                        status = line
+                        Trace.event(context, "quota: said " + line.take(40))
+                        // The quota is information, not a label: it is spoken even while a screen
+                        // reader runs, because the reader has no way to read the result out.
+                        Speak.say(context, line)
                     }
                 },
-                modifier = Modifier.weight(1f).height(52.dp).semantics { contentDescription = "الحصة" },
+                modifier = Modifier.weight(1f).height(52.dp),
             ) { Text("الحصة", fontSize = 18.sp) }
             }
             Row(
@@ -744,15 +748,6 @@ class MainActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            Button(
-                onClick = {
-                    Trace.event(context, "press: things")
-                    screen = "things"
-                },
-                modifier = Modifier.weight(1f).height(72.dp).semantics {
-                    contentDescription = "أشيائي: حالة المكان، وأسماء الأشياء، والبحث، والأشخاص"
-                },
-            ) { Text("أشيائي", fontSize = 24.sp) }
             Button(
                 onClick = {
                     torchMode = when (torchMode) {
@@ -778,7 +773,7 @@ class MainActivity : ComponentActivity() {
                     }
                     status = line
                     // He cannot see the button or the light: the state is spoken, always.
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.weight(1f).height(64.dp).semantics {
                     contentDescription = "الفلاش"
@@ -789,7 +784,7 @@ class MainActivity : ComponentActivity() {
                         else -> "مطفي"
                     }
                 },
-            ) { Text(if (hasTorch) torchLabel() else "الفلاش: غير مدعوم", fontSize = 18.sp) }
+            ) { Text(if (hasTorch) torchLabel() else "الفلاش: غير مدعوم", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -802,9 +797,7 @@ class MainActivity : ComponentActivity() {
                     screen = "settings"
                     status = "الإعدادات"
                 },
-                modifier = Modifier.weight(1f).height(60.dp).semantics {
-                    contentDescription = "الإعدادات"
-                },
+                modifier = Modifier.weight(1f).height(60.dp),
             ) { Text("الإعدادات", fontSize = 20.sp) }
 
             // Fourteenth control, appended after the thirteen he knows: it says which camera the
@@ -820,16 +813,14 @@ class MainActivity : ComponentActivity() {
                         "المصدر: الجوال. النظارة تبقى متصلة للصوت وأزرارها تعمل."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.weight(1f).height(64.dp).semantics {
-                    contentDescription = "مصدر الكاميرا: النظارة أو الجوال"
-                    stateDescription = if (GlassesPrefs.enabled(context)) "النظارة" else "الجوال"
-                },
+                modifier = Modifier.weight(1f).height(64.dp).semantics { contentDescription = (if (GlassesPrefs.enabled(context)) "المصدر: النظارة" else "المصدر: الجوال") + ". الخيارات: النظارة، الجوال." },
             ) {
                 Text(
                     if (GlassesPrefs.enabled(context)) "المصدر: النظارة" else "المصدر: الجوال",
                     fontSize = 20.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
                 )
             }
             }
@@ -858,7 +849,7 @@ class MainActivity : ComponentActivity() {
         if (Speak.speaking) return
         announcedMilestone = milestone
         Trace.mark(context, "progress: " + percent + "% " + what)
-        Speak.sayNext(context, what + " " + percent + " بالمئة.")
+        Speak.uiNext(context, what + " " + percent + " بالمئة.")
     }
 
     /** A press on the download element: the number, right now, and nothing else changes. */
@@ -1207,7 +1198,7 @@ class MainActivity : ComponentActivity() {
                     Glasses.diagnose(context)
                     val line = Glasses.diagnosisLine(context)
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                     val missing = Glasses.missingBluetoothPermissions(context)
                     if (missing.isNotEmpty()) {
                         Trace.event(context, "glasses: asking for " + missing.joinToString(","))
@@ -1222,7 +1213,7 @@ class MainActivity : ComponentActivity() {
                                 pendingGlassesShot = true
                                 val ask = "أحتاج إذن كاميرا النظارة من تطبيق ميتا. سأفتحه الآن."
                                 status = ask
-                                Speak.say(context, ask)
+                                Speak.ui(context, ask)
                                 glassesCameraPermission.launch(com.meta.wearable.dat.core.types.Permission.CAMERA)
                                 return@launch
                             }
@@ -1230,9 +1221,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "النظارة: تسجيل أو تصوير وصف بكاميرا النظارة"
-                },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("النظارة", fontSize = 20.sp) }
             Button(
                 onClick = {
@@ -1241,23 +1230,21 @@ class MainActivity : ComponentActivity() {
                         if (!Glasses.registered()) {
                             val line = "النظارة غير مسجّلة بعد. اضغط زر النظارة أولاً."
                             status = line
-                            Speak.say(context, line)
+                            Speak.ui(context, line)
                             return@launch
                         }
                         if (!Glasses.checkMicrophone(this@MainActivity)) {
                             pendingVoice = true
                             val ask = "أحتاج إذن مايك النظارة من تطبيق ميتا. سأفتحه الآن."
                             status = ask
-                            Speak.say(context, ask)
+                            Speak.ui(context, ask)
                             glassesMicPermission.launch(com.meta.wearable.dat.core.types.Permission.MICROPHONE)
                             return@launch
                         }
                         runVoiceCommand()
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "الأمر الصوتي: ابحث عن شيء، أو صوّر، أو وصف"
-                },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("الأمر الصوتي", fontSize = 20.sp) }
             Button(
                 onClick = {
@@ -1270,14 +1257,11 @@ class MainActivity : ComponentActivity() {
                         else -> "قراءة النص تلقائي: OCR إن وُجد نص، وإلا النموذج."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "قراءة النص: تلقائي أو OCR أو النموذج"
-                    stateDescription = Ocr.label(context)
-                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics { contentDescription = "قراءة النص " + Ocr.label(context) + ". الخيارات: تلقائي، OCR، النموذج." },
             ) {
-                Text("قراءة النص: " + Ocr.label(context), fontSize = 18.sp)
+                Text("قراءة النص: " + Ocr.label(context), fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { })
             }
             Button(
                 onClick = {
@@ -1290,14 +1274,11 @@ class MainActivity : ComponentActivity() {
                         "قراءة النص: أدق، بموديل العربية الكامل."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "دقة قراءة النص: أدق أو أسرع"
-                    stateDescription = Ocr.qualityLabel(context)
-                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics { contentDescription = "دقة القراءة " + Ocr.qualityLabel(context) + ". الخيارات: أدق، أسرع." },
             ) {
-                Text("دقة القراءة: " + Ocr.qualityLabel(context), fontSize = 18.sp)
+                Text("دقة القراءة: " + Ocr.qualityLabel(context), fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { })
             }
             Button(
                 onClick = {
@@ -1334,7 +1315,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                     // The press is his answer to "how do I turn it on": open the screen that does it.
                     if (!service) {
                         runCatching {
@@ -1342,14 +1323,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "وصف الشاشة"
-                    stateDescription = if (ScreenService.enabled(context)) "الخدمة مفعّلة" else "غير مفعّل"
-                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics { contentDescription = "وصف الشاشة " + (if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل") + ". اضغط لوصف الشاشة، أو لتفعيل الخدمة من إعدادات إمكانية الوصول." },
             ) {
                 Text(
                     "وصف الشاشة: " + if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل",
                     fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
                 )
             }
             Button(
@@ -1363,13 +1342,10 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: edge " + next)
                     val line = "دقة الصورة: " + next + " بكسل، " + Photo.edgeLabel(next) + "."
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp).semantics {
-                    contentDescription = "دقة الصورة: 512 أو 256 أو 196 بكسل"
-                    stateDescription = Photo.edgeLabel(Photo.edge(context))
-                },
-            ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp) }
+                modifier = Modifier.fillMaxWidth().height(52.dp).semantics { contentDescription = "دقة الصورة " + Photo.edge(context) + " بكسل. الخيارات: 512، 256، 196." },
+            ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = {
                     val next = !GuideAuto.on(context)
@@ -1381,13 +1357,17 @@ class MainActivity : ComponentActivity() {
                         "التصوير التلقائي: موقوف. يوجّهك بالصوت ثم يلتقط بعد لحظة."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "التصوير التلقائي: مفعّل أو موقوف"
-                    stateDescription = GuideAuto.label(context)
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics { contentDescription = "التصوير التلقائي " + GuideAuto.label(context) + ". اضغط للتبديل." },
+            ) { Text("التصوير التلقائي: " + GuideAuto.label(context), fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: things")
+                    screen = "things"
                 },
-            ) { Text("التصوير التلقائي: " + GuideAuto.label(context), fontSize = 18.sp) }
+                modifier = Modifier.weight(1f).height(72.dp),
+            ) { Text("أشيائي", fontSize = 24.sp) }
             Button(
                 onClick = {
                     // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the
@@ -1408,7 +1388,7 @@ class MainActivity : ComponentActivity() {
                         warnedFour = true
                         val line = "أربع ثوانٍ قد لا تلحق، فالإطار يأخذ ثلاث إلى أربع. جرّب خمساً أو ستاً."
                         status = line
-                        Speak.say(context, line)
+                        Speak.ui(context, line)
                         Trace.event(context, "press: interval 4, warned once")
                     }
                 },
@@ -1425,24 +1405,22 @@ class MainActivity : ComponentActivity() {
                         "اختصارات الصوت موقوفة. أزرار الصوت رجعت للصوت فقط."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                     if (on && !ScreenService.enabled(context)) {
                         val note = "ولازم تفعّل خدمة وصف الشاشة من إعدادات إمكانية الوصول: افتح الإعدادات، إمكانية الوصول، إبصار، وشغّلها. ما بتتعارض مع جيشو."
                         status = note
-                        Speak.sayNext(context, note)
+                        Speak.uiNext(context, note)
                         runCatching {
                             startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
-                    contentDescription = "اختصارات أزرار الصوت"
-                    stateDescription = if (ScreenShortcut.enabled(context)) "مفتوحة" else "موقوفة"
-                },
+                modifier = Modifier.fillMaxWidth().height(60.dp).semantics { contentDescription = "اختصارات الصوت " + (if (ScreenShortcut.enabled(context)) "مفتوحة" else "موقوفة") + ". اضغط للتبديل." },
             ) {
                 Text(
                     "اختصارات الصوت: " + if (ScreenShortcut.enabled(context)) "مفتوحة" else "موقوفة",
                     fontSize = 17.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
                 )
             }
             Button(
@@ -1482,10 +1460,8 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: about")
                     screen = "about"
                 },
-                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
-                    contentDescription = "حول البرنامج: ما هو إبصار، والإصدار، ورقم المسؤول وبريده"
-                },
-            ) { Text("حول البرنامج", fontSize = 18.sp) }
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("حول البرنامج", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
             // The memory line sits last, after the switch he comes here for: a blind reader should
             // hear the thing he opened the screen to change first, not a number about the phone.
             Text(
@@ -1535,7 +1511,7 @@ class MainActivity : ComponentActivity() {
                     onClick = {
                         val name = thingName.trim()
                         if (name.isBlank()) {
-                            Speak.say(context, "اكتب الاسم أولاً")
+                            Speak.ui(context, "اكتب الاسم أولاً")
                             return@Button
                         }
                         thingNameOpen = false
@@ -1594,14 +1570,14 @@ class MainActivity : ComponentActivity() {
                         else -> "تسمية الأشياء تلقائي: بالصوت، وإن ما زبط تفتح خانة تكتب فيها."
                     }
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("تسمية الأشياء: " + Things.nameModeLabel(context), fontSize = 17.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: search-thing")
-                    Speak.say(context, "شو بتدور؟")
+                    Speak.ui(context, "شو بتدور؟")
                     listen(context, forWhat = "search")
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp),
@@ -1627,7 +1603,7 @@ class MainActivity : ComponentActivity() {
                     screen = "main"
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text("رجوع", fontSize = 20.sp) }
+            ) { Text("رجوع", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
         }
     }
 
@@ -1749,20 +1725,20 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(72.dp).semantics {
                     contentDescription = "صوّر واقرأ: صورة واحدة بالكاميرا"
                 },
-            ) { Text("صوّر واقرأ", fontSize = 22.sp) }
+            ) { Text("صوّر واقرأ", fontSize = 22.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = {
                     Trace.event(context, "press: read-gallery")
                     runCatching { pickPage.launch("image/*") }.onFailure {
                         Trace.event(context, "reader: gallery launcher failed " + it.javaClass.simpleName)
                         readerStatus = "ما قدرت أفتح المعرض."
-                        Speak.say(context, readerStatus)
+                        Speak.ui(context, readerStatus)
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(72.dp).semantics {
                     contentDescription = "اختر صورة من المعرض"
                 },
-            ) { Text("اختر صورة من المعرض", fontSize = 22.sp) }
+            ) { Text("اختر صورة من المعرض", fontSize = 22.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Text("طريقة الاستماع", color = Color.White, fontSize = 18.sp, modifier = Modifier.silent())
             Button(
                 onClick = { Trace.event(context, "press: read-mode-sentence"); Reader.setMode(context, Reader.SENTENCE) },
@@ -1770,52 +1746,52 @@ class MainActivity : ComponentActivity() {
                     contentDescription = "جملة جملة"
                     stateDescription = if (Reader.modeNow() == Reader.SENTENCE) "مختار" else "غير مختار"
                 },
-            ) { Text("جملة جملة", fontSize = 20.sp) }
+            ) { Text("جملة جملة", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = { Trace.event(context, "press: read-mode-paragraph"); Reader.setMode(context, Reader.PARAGRAPH) },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "فقرة فقرة"
                     stateDescription = if (Reader.modeNow() == Reader.PARAGRAPH) "مختار" else "غير مختار"
                 },
-            ) { Text("فقرة فقرة", fontSize = 20.sp) }
+            ) { Text("فقرة فقرة", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = { Trace.event(context, "press: read-mode-all"); Reader.setMode(context, Reader.ALL) },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "النص كاملاً"
                     stateDescription = if (Reader.modeNow() == Reader.ALL) "مختار" else "غير مختار"
                 },
-            ) { Text("النص كاملاً", fontSize = 20.sp) }
+            ) { Text("النص كاملاً", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = { Trace.event(context, "press: read-next"); Reader.next(context) },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "التالي"
                 },
-            ) { Text("التالي", fontSize = 20.sp) }
+            ) { Text("التالي", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = { Trace.event(context, "press: read-previous"); Reader.previous(context) },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "السابق"
                 },
-            ) { Text("السابق", fontSize = 20.sp) }
+            ) { Text("السابق", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = { Trace.event(context, "press: read-restart"); Reader.restart(context) },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "أعد من الأول"
                 },
-            ) { Text("أعد من الأول", fontSize = 20.sp) }
+            ) { Text("أعد من الأول", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = { Trace.event(context, "press: read-stop"); Reader.stop(context) },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "توقف"
                 },
-            ) { Text("توقف", fontSize = 20.sp) }
+            ) { Text("توقف", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = {
                     Trace.event(context, "press: read-again")
                     val doc = Reader.last(context)
                     if (doc == null) {
                         readerStatus = "ما في مستند محفوظ. صوّر ورقة أو اختر صورة من المعرض."
-                        Speak.say(context, readerStatus)
+                        Speak.ui(context, readerStatus)
                     } else {
                         readerText = doc.text
                         Reader.start(context, doc)
@@ -1824,7 +1800,7 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "اقرأ النص مرة تانية"
                 },
-            ) { Text("اقرأ النص مرة تانية", fontSize = 20.sp) }
+            ) { Text("اقرأ النص مرة تانية", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = {
                     Trace.event(context, "press: read-copy")
@@ -1836,12 +1812,12 @@ class MainActivity : ComponentActivity() {
                         else -> "ما قدرت أنسخ النص."
                     }
                     readerStatus = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "انسخ النص"
                 },
-            ) { Text("انسخ النص", fontSize = 20.sp) }
+            ) { Text("انسخ النص", fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics { }) }
             if (readerText.isNotBlank()) {
                 Text(
                     text = readerText,
@@ -1956,7 +1932,7 @@ class MainActivity : ComponentActivity() {
                     status = if (next == "media") "مسار الصوت: الوسائط. تتحكم به أزرار الصوت."
                     else "مسار الصوت: إمكانية الوصول. يتبع قارئ الشاشة."
                     val line = if (next == "media") "مسار الوسائط." else "مسار إمكانية الوصول."
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) {
@@ -1979,7 +1955,7 @@ class MainActivity : ComponentActivity() {
                     }
                     status = line
                     refresh++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
                     contentDescription = "إخفاء النصوص عن قارئ الشاشة"
@@ -2000,7 +1976,7 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     Trace.event(context, "press: voice-test")
-                    Speak.say(context, "هذا اختبار للصوت. أمامك قماش أسود ونقوش ذهبية.")
+                    Speak.ui(context, "هذا اختبار للصوت. أمامك قماش أسود ونقوش ذهبية.")
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("جرّب الصوت", fontSize = 18.sp) }
@@ -2015,13 +1991,13 @@ class MainActivity : ComponentActivity() {
                         "الصوت المستقل: موقوف. النطق المباشر كما هو."
                     }
                     refresh++
-                    Speak.say(context, status)
+                    Speak.ui(context, status)
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
                     contentDescription = "الصوت المستقل"
                     stateDescription = if (Voice.enabled(context)) "مفعّل" else "موقوف"
                 },
-            ) { Text(if (Voice.enabled(context)) "الصوت المستقل: مفعّل" else "الصوت المستقل: موقوف", fontSize = 18.sp) }
+            ) { Text(if (Voice.enabled(context)) "الصوت المستقل: مفعّل" else "الصوت المستقل: موقوف", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = {
                     val next = (Voice.gain(context) - Voice.STEP).coerceAtLeast(Voice.MIN_GAIN)
@@ -2030,7 +2006,7 @@ class MainActivity : ComponentActivity() {
                     val line = "مستوى صوت التطبيق " + next + " بالمئة"
                     status = line
                     refresh++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("أخفض — " + Voice.gain(context) + " بالمئة", fontSize = 17.sp) }
@@ -2042,7 +2018,7 @@ class MainActivity : ComponentActivity() {
                     val line = "مستوى صوت التطبيق " + next + " بالمئة"
                     status = line
                     refresh++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("ارفع — " + Voice.gain(context) + " بالمئة", fontSize = 17.sp) }
@@ -2053,7 +2029,7 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: rate " + next)
                     val line = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("أبطأ — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
@@ -2064,7 +2040,7 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: rate " + next)
                     val line = "سرعة الكلام " + (next * 100).toInt() + " بالمئة"
                     status = line
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("أسرع — " + (Speak.rate(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
@@ -2075,7 +2051,7 @@ class MainActivity : ComponentActivity() {
                     val line = "سرعة الكلام ٢٢٠ بالمئة، مثل قارئ الشاشة تقريباً"
                     status = line
                     refresh++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("طابق سرعة جيشو", fontSize = 17.sp) }
@@ -2090,7 +2066,7 @@ class MainActivity : ComponentActivity() {
                         (Speak.ceiling(context) * 100).toInt() + " بالمئة"
                     status = line
                     refresh++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("أقصى سرعة — " + (Speak.ceiling(context) * 100).toInt() + " بالمئة", fontSize = 17.sp) }
@@ -3124,7 +3100,7 @@ class MainActivity : ComponentActivity() {
                 Trace.mark(context, "speak: piece ms=" + ms + " chars=" + text.length + " first=true")
             }
         } else {
-            Speak.sayNext(context, text)
+            Speak.uiNext(context, text)
             Trace.mark(context, "speak: piece queued chars=" + text.length + " first=false")
         }
         return true
@@ -3897,7 +3873,7 @@ class MainActivity : ComponentActivity() {
                     status = line
                     spoken = line
                     peopleVersion++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("معايرة: العتبة " + (Recognition.announceThreshold(context) * 100).toInt() + " بالمئة", fontSize = 18.sp) }
@@ -3920,7 +3896,7 @@ class MainActivity : ComponentActivity() {
                     status = line
                     spoken = line
                     peopleVersion++
-                    Speak.say(context, line)
+                    Speak.ui(context, line)
                     Signal.fire(context, sure = true)
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
