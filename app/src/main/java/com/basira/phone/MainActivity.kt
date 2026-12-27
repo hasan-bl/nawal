@@ -228,7 +228,6 @@ class MainActivity : ComponentActivity() {
     private fun Modifier.silent(): Modifier = if (hideTexts) clearAndSetSemantics { } else this
 
     private var pendingDescribe = false
-    private var pendingMeasure = false
     private var pendingLoop = false
     private var pendingRead = false
 
@@ -314,7 +313,6 @@ class MainActivity : ComponentActivity() {
                     pendingLoop -> { pendingLoop = false; startLoop() }
                     pendingRead -> { pendingRead = false; readTextHere() }
                     pendingDescribe -> { pendingDescribe = false; describeOnce() }
-                    pendingMeasure -> { pendingMeasure = false; runMeasure() }
                 }
             }
         } else {
@@ -588,46 +586,6 @@ class MainActivity : ComponentActivity() {
             ) { Text("اقرأ نص", fontSize = 18.sp) }
             Button(
                 onClick = {
-                    val service = ScreenService.enabled(context)
-                    val live = ScreenService.instance
-                    // One line for the press itself and one for the route it took: a press that
-                    // reaches nothing must leave a mark, or a dead button looks like a dead app.
-                    Trace.event(context, "press: screen-describe service=" + service + " live=" + (live != null))
-                    val line = when {
-                        service && live != null -> {
-                            live.capture("button")
-                            "أصف الشاشة الآن"
-                        }
-                        service -> {
-                            Trace.event(context, "screen: press no instance, service enabled but not connected")
-                            "الخدمة مفعّلة لكنها غير جاهزة الآن. أغلق التطبيق وافتحه، أو أعد تشغيل الهاتف."
-                        }
-                        else -> {
-                            Trace.event(context, "screen: press no service")
-                            "وصف الشاشة يحتاج تشغيل خدمة إبصار من إعدادات إمكانية الوصول. سأفتحها لك: افتح إبصار، وشغّل الخدمة، وارجع."
-                        }
-                    }
-                    status = line
-                    Speak.say(context, line)
-                    // The press is his answer to "how do I turn it on": open the screen that does it.
-                    if (!service) {
-                        runCatching {
-                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "وصف الشاشة"
-                    stateDescription = if (ScreenService.enabled(context)) "الخدمة مفعّلة" else "غير مفعّل"
-                },
-            ) {
-                Text(
-                    "وصف الشاشة: " + if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل",
-                    fontSize = 18.sp,
-                )
-            }
-            Button(
-                onClick = {
                     Trace.event(context, "press: screen-text-again")
                     val saved = ScreenText.last(context)
                     val line = if (saved.isNullOrBlank()) {
@@ -707,32 +665,6 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp),
             ) { Text("تكرار وصف الشاشة: " + ScreenRepeat.label(context), fontSize = 17.sp) }
-            Button(
-                onClick = {
-                    // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the
-                    // loop will drop ticks rather than queue them; that is his choice to make.
-                    val next = when (intervalSec) {
-                        4 -> 5
-                        5 -> 6
-                        6 -> 10
-                        10 -> 15
-                        else -> 4
-                    }
-                    intervalSec = next
-                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-                        .edit().putInt("interval", next).apply()
-                    Trace.event(context, "press: interval " + next)
-                    status = "صورة كل " + next + " ثوانٍ، أي " + (60 / next) + " صورة في الدقيقة"
-                    if (next == 4 && !warnedFour) {
-                        warnedFour = true
-                        val line = "أربع ثوانٍ قد لا تلحق، فالإطار يأخذ ثلاث إلى أربع. جرّب خمساً أو ستاً."
-                        status = line
-                        Speak.say(context, line)
-                        Trace.event(context, "press: interval 4, warned once")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(60.dp),
-            ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
             Button(
                 onClick = {
                     // One switch for all of it, as he asked: a blind user should not have to know
@@ -1291,31 +1223,6 @@ class MainActivity : ComponentActivity() {
             ) { Text("الأمر الصوتي", fontSize = 20.sp) }
             Button(
                 onClick = {
-                    Trace.event(context, "press: measure")
-                    lifecycleScope.launch {
-                        if (!hasCameraPermission()) {
-                            pendingMeasure = true
-                            val ask = "أحتاج إذن الكاميرا للقياس."
-                            status = ask
-                            Speak.say(context, ask)
-                            permission.launch(Manifest.permission.CAMERA)
-                            return@launch
-                        }
-                        if (!openCameraAndWait()) {
-                            val line = "تعذّر فتح الكاميرا للقياس"
-                            status = line
-                            Speak.say(context, line)
-                            return@launch
-                        }
-                        runMeasure()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(56.dp).semantics {
-                    contentDescription = "قياس السرعة: JPEG و HEIC في ثلاث دقات"
-                },
-            ) { Text("قياس السرعة", fontSize = 18.sp) }
-            Button(
-                onClick = {
                     val next = !GlassesPrefs.enabled(context)
                     GlassesPrefs.set(context, next)
                     Trace.event(context, "press: glasses-source " + next)
@@ -1403,6 +1310,46 @@ class MainActivity : ComponentActivity() {
             ) { Text(if (Local.detailed(context)) "الوصف: مفصل" else "الوصف: قصير", fontSize = 18.sp) }
             Button(
                 onClick = {
+                    val service = ScreenService.enabled(context)
+                    val live = ScreenService.instance
+                    // One line for the press itself and one for the route it took: a press that
+                    // reaches nothing must leave a mark, or a dead button looks like a dead app.
+                    Trace.event(context, "press: screen-describe service=" + service + " live=" + (live != null))
+                    val line = when {
+                        service && live != null -> {
+                            live.capture("button")
+                            "أصف الشاشة الآن"
+                        }
+                        service -> {
+                            Trace.event(context, "screen: press no instance, service enabled but not connected")
+                            "الخدمة مفعّلة لكنها غير جاهزة الآن. أغلق التطبيق وافتحه، أو أعد تشغيل الهاتف."
+                        }
+                        else -> {
+                            Trace.event(context, "screen: press no service")
+                            "وصف الشاشة يحتاج تشغيل خدمة إبصار من إعدادات إمكانية الوصول. سأفتحها لك: افتح إبصار، وشغّل الخدمة، وارجع."
+                        }
+                    }
+                    status = line
+                    Speak.say(context, line)
+                    // The press is his answer to "how do I turn it on": open the screen that does it.
+                    if (!service) {
+                        runCatching {
+                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "وصف الشاشة"
+                    stateDescription = if (ScreenService.enabled(context)) "الخدمة مفعّلة" else "غير مفعّل"
+                },
+            ) {
+                Text(
+                    "وصف الشاشة: " + if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل",
+                    fontSize = 18.sp,
+                )
+            }
+            Button(
+                onClick = {
                     val next = when (Photo.edge(context)) {
                         512 -> 256
                         256 -> 196
@@ -1437,6 +1384,32 @@ class MainActivity : ComponentActivity() {
                     stateDescription = GuideAuto.label(context)
                 },
             ) { Text("التصوير التلقائي: " + GuideAuto.label(context), fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the
+                    // loop will drop ticks rather than queue them; that is his choice to make.
+                    val next = when (intervalSec) {
+                        4 -> 5
+                        5 -> 6
+                        6 -> 10
+                        10 -> 15
+                        else -> 4
+                    }
+                    intervalSec = next
+                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                        .edit().putInt("interval", next).apply()
+                    Trace.event(context, "press: interval " + next)
+                    status = "صورة كل " + next + " ثوانٍ، أي " + (60 / next) + " صورة في الدقيقة"
+                    if (next == 4 && !warnedFour) {
+                        warnedFour = true
+                        val line = "أربع ثوانٍ قد لا تلحق، فالإطار يأخذ ثلاث إلى أربع. جرّب خمساً أو ستاً."
+                        status = line
+                        Speak.say(context, line)
+                        Trace.event(context, "press: interval 4, warned once")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp),
+            ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
             Button(
                 onClick = {
                     val on = !ScreenShortcut.enabled(context)
@@ -2719,43 +2692,6 @@ class MainActivity : ComponentActivity() {
         Trace.event(this, "voice: search said " + text.take(60))
         status = text
         Speak.say(this, text)
-    }
-
-    /**
-     * One frame from the phone camera, held in memory: the fixed image every measurement uses.
-     *
-     * It is taken once and never again, so the three sizes are measured on identical pixels.
-     */
-    private suspend fun measureSource(): ByteArray? {
-        val imageCapture = capture ?: openCameraAndWait()?.let { capture }
-        if (imageCapture == null) return null
-        val file = runCatching { shoot(imageCapture) }.getOrNull() ?: return null
-        val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrDefault(ByteArray(0)) }
-        file.delete()
-        return if (raw.isEmpty()) null else raw
-    }
-
-    /** The measurement he asked for: the table in the trace, one sentence in his ear. */
-    private suspend fun runMeasure() {
-        Trace.event(this, "measure: start")
-        status = "أقيس الآن"
-        Speak.say(this, "أقيس الآن")
-        val raw = measureSource()
-        if (raw == null) {
-            Trace.event(this, "measure: no source frame")
-            status = "تعذّر التصوير للقياس"
-            Speak.say(this, "تعذّر التصوير للقياس")
-            return
-        }
-        // A glasses frame gives the HEIC side of the comparison; without the glasses only JPEG
-        // is measured and the table says so instead of inventing a number.
-        val heic = if (Glasses.registered()) Glasses.photoOrNull() else null
-        if (heic == null) Trace.event(this, "measure: no heic frame, glasses=" + Glasses.registered())
-        val lines = Measure.run(this, raw, heic)
-        val summary = Measure.summary(lines)
-        Trace.event(this, "measure: summary " + summary)
-        status = summary
-        Speak.say(this, summary)
     }
 
     /**
