@@ -24,10 +24,20 @@ import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.inputs.addInputs
+import com.meta.wearable.dat.inputs.types.CapturePressType
+import com.meta.wearable.dat.inputs.types.InputEvent
+import com.meta.wearable.dat.inputs.types.InputSource
+import com.meta.wearable.dat.inputs.types.InputsConfiguration
 import com.meta.wearable.dat.speech.Speech
 import com.meta.wearable.dat.speech.SpeechConfiguration
 import com.meta.wearable.dat.speech.addSpeech
 import com.meta.wearable.dat.speech.types.TranscriptionResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -66,6 +76,15 @@ object Glasses {
     /** True once the SDK has been initialised; registration lives in the Meta AI app. */
     @Volatile
     private var ready = false
+
+    /** True when the last photo had to open a new session, false when it reused a live one. */
+    @Volatile
+    var lastSessionOpenedNew: Boolean = false
+        private set
+
+    /** The listener on the glasses' own controls; one at a time. */
+    private var inputsJob: Job? = null
+    private var inputsScope: CoroutineScope? = null
 
     fun initialize(context: Context) {
         if (ready) return
@@ -152,6 +171,7 @@ object Glasses {
     suspend fun photoOrNull(): ByteArray? = lock.withLock {
         val context = app ?: return@withLock null
         lastError = ""
+        lastSessionOpenedNew = false
         if (!registered()) {
             lastError = "النظارة غير مسجّلة بعد"
             Trace.event(context, "glasses: photo refused, state=" + registrationName())
@@ -256,6 +276,7 @@ object Glasses {
             return null
         }
         session = opened
+        lastSessionOpenedNew = true
         opened.start()
         val started = withTimeoutOrNull(15_000L) {
             opened.state.first { it == DeviceSessionState.STARTED }
@@ -514,6 +535,9 @@ object Glasses {
         return "تطبيق ميتا جاهز بإصدار " + (stella.versionName ?: "") + ". سأفتح تسجيل النظارة الآن."
     }
 
+    /** "reused" when the last frame rode a live session, "new" when one had to be opened. */
+    fun sessionLabel(): String = if (lastSessionOpenedNew) "new" else "reused"
+
     /** Closes the stream and the session; the next photo opens them again. */
     fun shutdown() {
         runCatching { stream?.stop() }
@@ -524,6 +548,94 @@ object Glasses {
         session = null
         app?.let { Trace.event(it, "glasses: shutdown") }
     }
+
+    /**
+     * Listens to the glasses' own capture button.
+     *
+     * A short press is one photo, a hold starts the continuous loop, a second hold stops it. The
+     * button reports those three separately, so nothing is inferred from timing.
+     */
+    fun startInputs(context: Context, onCommand: (GlassCommand) -> Unit) {
+        if (inputsJob != null) return
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        inputsScope = scope
+        inputsJob = scope.launch {
+            val session = lock.withLock { ensureSession(context) }
+            if (session == null) {
+                Trace.event(context, "inputs: no session, " + lastError)
+                inputsJob = null
+                return@launch
+            }
+            val added = runCatching {
+                session.addInputs(
+                    InputsConfiguration(sources = setOf(InputSource.CAPTURE_BUTTON), consumeBack = false),
+                )
+            }.getOrElse { failure ->
+                Trace.event(context, "inputs: addInputs threw " + failure.javaClass.simpleName)
+                inputsJob = null
+                return@launch
+            }
+            if (added.isFailure) {
+                val error = added.errorOrNull().toString()
+                Trace.event(context, "inputs: addInputs failed " + error)
+                if (error.contains("PERMISSION", ignoreCase = true)) {
+                    Speak.say(
+                        context,
+                        "أحتاج إذن أزرار النظارة من تطبيق ميتا. افتح تطبيق ميتا، واسمح لإبصار، ثم أعد المحاولة.",
+                    )
+                }
+                inputsJob = null
+                return@launch
+            }
+            val inputs = added.getOrNull()
+            if (inputs == null) {
+                Trace.event(context, "inputs: null")
+                inputsJob = null
+                return@launch
+            }
+            Trace.event(context, "inputs: listening source=CAPTURE_BUTTON state=" + inputs.state.value)
+            launch {
+                inputs.errors.collect { error ->
+                    Trace.event(context, "inputs: error " + error)
+                }
+            }
+            inputs.events.collect { event ->
+                val source = event.source.name
+                when (event) {
+                    is InputEvent.Capture -> {
+                        Trace.event(context, "inputs: event=" + event.pressType.name + " source=" + source)
+                        when (event.pressType) {
+                            CapturePressType.SHORT_PRESS -> onCommand(GlassCommand.Photo)
+                            CapturePressType.HOLD -> onCommand(GlassCommand.ToggleLoop)
+                            CapturePressType.DOUBLE_PRESS ->
+                                Trace.event(context, "inputs: double press ignored")
+                        }
+                    }
+                    else ->
+                        Trace.event(context, "inputs: event=" + event.javaClass.simpleName + " source=" + source)
+                }
+            }
+        }
+    }
+
+    fun stopInputs(context: Context) {
+        inputsJob?.cancel()
+        inputsJob = null
+        inputsScope?.cancel()
+        inputsScope = null
+        Trace.event(context, "inputs: stopped")
+    }
+}
+
+/**
+ * What his hand on the glasses asked for.
+ */
+sealed interface GlassCommand {
+    /** A short press: one photo, described. */
+    data object Photo : GlassCommand
+
+    /** A hold: start the continuous loop if it is off, stop it if it is on. */
+    data object ToggleLoop : GlassCommand
 }
 
 /**
@@ -547,5 +659,23 @@ class GlassesCallbackActivity : ComponentActivity() {
         val ok = handled.getOrNull()?.getOrNull() ?: false
         Trace.event(this, "glasses: callback again handled=" + ok)
         finish()
+    }
+}
+
+/**
+ * Which camera the app uses when he is not pressing a button about it.
+ *
+ * Off means the phone, and nothing asks about the glasses. On means the glasses are the source for
+ * the description and for the continuous loop. Either way the glasses stay connected, so the voice
+ * keeps working while the phone takes the pictures.
+ */
+object GlassesPrefs {
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean("glasses_source", false)
+
+    fun set(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean("glasses_source", value).apply()
     }
 }

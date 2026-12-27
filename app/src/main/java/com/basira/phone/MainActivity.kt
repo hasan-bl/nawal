@@ -239,6 +239,9 @@ class MainActivity : ComponentActivity() {
     /** A glasses shot waiting on the SDK's own camera permission. */
     private var pendingGlassesShot = false
 
+    /** True when this run takes its frames from the glasses, whatever the switch says. */
+    private var loopGlassesOverride = false
+
     /** A voice command waiting on the SDK's microphone permission. */
     private var pendingVoice = false
 
@@ -277,6 +280,7 @@ class MainActivity : ComponentActivity() {
                 " error=" + result.errorOrNull().toString(),
         )
         if (granted) {
+            listenToGlasses()
             if (pendingGlassesShot) {
                 pendingGlassesShot = false
                 lifecycleScope.launch { shootWithGlasses() }
@@ -378,6 +382,7 @@ class MainActivity : ComponentActivity() {
         // The glasses SDK is initialised once, before anything asks it for a device. It reads its
         // Developer-Mode keys (both 0) from the merged manifest.
         Glasses.initialize(this)
+        listenToGlasses()
         instance = this
         askedForLoop = intent?.getBooleanExtra(EXTRA_START_LOOP, false) == true
         setContent {
@@ -1196,6 +1201,7 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     Trace.event(context, "press: glasses")
+                    listenToGlasses()
                     // What the phone actually has, before the SDK is asked anything: installed app,
                     // its version, and who accepts the registration link. That is the answer to
                     // "why did a website open", and it is written down every press.
@@ -1279,6 +1285,29 @@ class MainActivity : ComponentActivity() {
                     contentDescription = "قياس السرعة: JPEG و HEIC في ثلاث دقات"
                 },
             ) { Text("قياس السرعة", fontSize = 18.sp) }
+            Button(
+                onClick = {
+                    val next = !GlassesPrefs.enabled(context)
+                    GlassesPrefs.set(context, next)
+                    Trace.event(context, "press: glasses-source " + next)
+                    val line = if (next) {
+                        "مصدر الكاميرا: النظارة. الصورة والوصف المستمر من النظارة، والنظارة تبقى متصلة للصوت."
+                    } else {
+                        "مصدر الكاميرا: الجوال. النظارة تبقى متصلة للصوت وأزرارها تعمل."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(60.dp).semantics {
+                    contentDescription = "مصدر الكاميرا: النظارة أو الجوال"
+                    stateDescription = if (GlassesPrefs.enabled(context)) "النظارة" else "الجوال"
+                },
+            ) {
+                Text(
+                    if (GlassesPrefs.enabled(context)) "المصدر: النظارة" else "المصدر: الجوال",
+                    fontSize = 18.sp,
+                )
+            }
             Text(
                 text = "قراءة النص: " + Ocr.label(context),
                 color = Color.White,
@@ -2706,6 +2735,9 @@ class MainActivity : ComponentActivity() {
      * Every step says its outcome: permission, capture, bytes, and whether a description came back.
      */
     private suspend fun shootWithGlasses() {
+        // A frame from the glasses proves the session is up, so the button listener can start here
+        // if it could not at launch.
+        listenToGlasses()
         Trace.event(this, "glasses: shooting, " + Glasses.devModeLine(this))
         status = "أصوّر بالنظارة"
         Speak.sayNext(this, "أصوّر بالنظارة")
@@ -2731,7 +2763,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun describeOnce(): String = describeLock.withLock { describeLocked() }
+    /** True when this run should take its frames from the glasses. */
+    private fun glassesSource(): Boolean =
+        loopGlassesOverride || (GlassesPrefs.enabled(this) && Glasses.registered())
+
+    private suspend fun describeOnce(): String = describeLock.withLock {
+        // One source, chosen once: with the glasses switch on, or with a loop started from the
+        // glasses' own button, the phone camera is never opened for this frame.
+        if (glassesSource()) {
+            Trace.event(this, "describe: source=glasses")
+            shootWithGlasses()
+            return@withLock ""
+        }
+        describeLocked()
+    }
+
+    /** The glasses' own button: a press is a photo, a hold toggles the continuous loop. */
+    private fun handleGlassCommand(command: GlassCommand) {
+        Trace.event(this, "glasses: command=" + command + " running=" + running + " loop=" + loopRunning)
+        when (command) {
+            GlassCommand.Photo -> lifecycleScope.launch { shootWithGlasses() }
+            GlassCommand.ToggleLoop -> {
+                if (running || loopRunning) {
+                    stopLoop()
+                    CameraLoopService.stop(this)
+                } else {
+                    startLoop(glasses = true)
+                }
+            }
+        }
+    }
+
+    /** Starts the capture-button listener; harmless when it is already running. */
+    private fun listenToGlasses() {
+        if (!Glasses.registered()) return
+        Glasses.startInputs(this) { command ->
+            runOnUiThread { handleGlassCommand(command) }
+        }
+    }
 
     private suspend fun describeLocked(): String {
         frameCaptureMs = 0L
@@ -3125,8 +3194,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Continuous description: one frame at a time, at his chosen rate, skipping rather than queueing. */
-    private fun startLoop() {
-        if (capture == null) {
+    private fun startLoop(glasses: Boolean = false) {
+        loopGlassesOverride = glasses
+        Trace.event(this, "loop: source=" + (if (glassesSource()) "glasses" else "phone") + " forced=" + glasses)
+        if (!glassesSource() && capture == null) {
             if (!hasCameraPermission()) {
                 pendingLoop = true
                 Trace.event(this, "loop: asking for the camera")
@@ -3187,6 +3258,7 @@ class MainActivity : ComponentActivity() {
     private fun stopLoop() {
         val was = running
         running = false
+        loopGlassesOverride = false
         loopRunning = false
         loop?.cancel()
         loop = null

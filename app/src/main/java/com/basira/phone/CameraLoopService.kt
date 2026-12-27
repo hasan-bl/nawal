@@ -49,6 +49,10 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var loop: Job? = null
     private var shots = 0
     private var guard: LoopGuard? = null
+    /** Set when the loop was started from the glasses' own button: that run is a glasses run. */
+    private var forcedGlasses = false
+    /** When the loop last told him the glasses dropped, so it does not repeat it every frame. */
+    private var lastGlassesLineAt = 0L
     private var lastDarkAt = 0L
 
     override fun onCreate() {
@@ -69,6 +73,7 @@ class CameraLoopService : Service(), LifecycleOwner {
             stopSelf()
             return START_NOT_STICKY
         }
+        forcedGlasses = intent?.getBooleanExtra(EXTRA_GLASSES, false) ?: false
         if (loop == null) start()
         return START_STICKY
     }
@@ -104,6 +109,12 @@ class CameraLoopService : Service(), LifecycleOwner {
     }
 
     private fun start() {
+        // The source is chosen once, here: with the glasses on, the phone camera is never opened.
+        if (glassesSource()) {
+            Trace.event(this, "loop service: source=glasses forced=" + forcedGlasses + ", phone camera not bound")
+            startLoop()
+            return
+        }
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             val provider = runCatching { providerFuture.get() }.getOrNull()
@@ -126,27 +137,56 @@ class CameraLoopService : Service(), LifecycleOwner {
             }
             capture = imageCapture
             Trace.event(this, "loop service: camera bound")
-            loop = lifecycleScope.launch {
-                val heat = LoopGuard(this@CameraLoopService) { line ->
-                    Speak.sayTimed(this@CameraLoopService, line) { }
-                }
-                guard = heat
-                while (true) {
-                    val interval = LoopPrefs.seconds(this@CameraLoopService)
-                    // Too hot: no frame is taken at all, because the camera is the heat. The loop
-                    // keeps ticking so it can notice the phone cooling down again.
-                    if (!heat.heatSkip()) shoot(heat)
-                    delay(interval * 1000L)
-                }
-            }
+            startLoop()
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** True when this run takes its frames from the glasses. */
+    private fun glassesSource(): Boolean =
+        forcedGlasses || (GlassesPrefs.enabled(this) && Glasses.registered())
+
+    /** The loop itself: one frame per interval, whichever source was chosen. */
+    private fun startLoop() {
+        loop = lifecycleScope.launch {
+            val heat = LoopGuard(this@CameraLoopService) { line ->
+                Speak.sayTimed(this@CameraLoopService, line) { }
+            }
+            guard = heat
+            while (true) {
+                val interval = LoopPrefs.seconds(this@CameraLoopService)
+                // Too hot: no frame is taken at all, because the camera is the heat. The loop
+                // keeps ticking so it can notice the phone cooling down again.
+                if (!heat.heatSkip()) shoot(heat)
+                delay(interval * 1000L)
+            }
+        }
     }
 
     /** One frame, described and spoken. Every failure is written and none is silent. */
     private suspend fun shoot(heat: LoopGuard) {
-        val imageCapture = capture ?: return
-        val file = File(cacheDir, "loop-" + System.nanoTime() + ".jpg")
         val startedAt = System.currentTimeMillis()
+        val onGlasses = glassesSource()
+        val source = if (onGlasses) "glasses" else "phone"
+        val raw = if (onGlasses) glassesFrame() else cameraFrame()
+        if (raw == null || raw.isEmpty()) {
+            Trace.event(
+                this,
+                "loop service: no frame source=" + source + " ms=" +
+                    (System.currentTimeMillis() - startedAt),
+            )
+            return
+        }
+        shots++
+        val edge = Photo.edge(this)
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        if (bytes.isEmpty()) return
+        describeFrame(bytes, source, startedAt, heat)
+    }
+
+    /** One frame from the phone camera as JPEG bytes, or null when it could not be taken. */
+    private suspend fun cameraFrame(): ByteArray? {
+        val imageCapture = capture ?: return null
+        val file = File(cacheDir, "loop-" + System.nanoTime() + ".jpg")
         val taken = withContext(Dispatchers.IO) {
             runCatching {
                 val latch = java.util.concurrent.CountDownLatch(1)
@@ -175,15 +215,43 @@ class CameraLoopService : Service(), LifecycleOwner {
         }
         if (!taken || !file.isFile) {
             file.delete()
-            Trace.event(this, "loop service: no frame ms=" + (System.currentTimeMillis() - startedAt))
-            return
+            Trace.event(this, "loop service: camera gave no frame")
+            return null
         }
-        shots++
         val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrDefault(ByteArray(0)) }
-        val edge = Photo.edge(this)
-        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
         file.delete()
-        if (bytes.isEmpty()) return
+        return raw
+    }
+
+    /**
+     * One frame from the glasses, with a single reconnect attempt.
+     *
+     * If it still fails the loop says so and keeps its source: falling back to the phone camera
+     * without a word would describe the wrong place, which is worse than saying nothing.
+     */
+    private suspend fun glassesFrame(): ByteArray? {
+        val first = Glasses.photoOrNull()
+        if (first != null) return first
+        Trace.event(this, "loop service: glasses frame failed " + Glasses.lastError + ", one retry")
+        Glasses.shutdown()
+        val second = Glasses.photoOrNull()
+        if (second == null) {
+            Trace.event(this, "loop service: glasses retry failed " + Glasses.lastError)
+            if (System.currentTimeMillis() - lastGlassesLineAt > GLASSES_LINE_MS) {
+                lastGlassesLineAt = System.currentTimeMillis()
+                Speak.sayTimed(this, "انقطع اتصال النظارة. " + Glasses.lastError) { }
+            }
+        }
+        return second
+    }
+
+    /** The shared tail: gates, description, speech. The source only changes where bytes came from. */
+    private suspend fun describeFrame(
+        bytes: ByteArray,
+        source: String,
+        startedAt: Long,
+        heat: LoopGuard,
+    ) {
         val luminance = Photo.meanLuminance(bytes)
         val detail = Photo.detail(bytes)
         // A covered lens is a pause, not a description: three dark frames in a row stop the loop
@@ -212,8 +280,10 @@ class CameraLoopService : Service(), LifecycleOwner {
         val line = runCatching { Sight.describe(this, bytes) }.getOrNull().orEmpty()
         Trace.event(
             this,
-            "loop service: shot=" + shots + " ms=" + (System.currentTimeMillis() - startedAt) +
-                " bytes=" + bytes.size + " sent=camera code=" + Net.lastCode + " chars=" + line.length,
+            "loop service: shot=" + shots + " source=" + source +
+                " session=" + Glasses.sessionLabel() +
+                " ms=" + (System.currentTimeMillis() - startedAt) +
+                " bytes=" + bytes.size + " code=" + Net.lastCode + " chars=" + line.length,
         )
         // A sentence of a few letters is not a description: it is a slip, and speaking it teaches
         // him to distrust the loop. The next frame is taken instead.
@@ -246,6 +316,12 @@ class CameraLoopService : Service(), LifecycleOwner {
 
         /** How often the dark-frame line may be said: once a minute at most. */
         private const val DARK_LINE_MS = 60_000L
+
+        /** How often the loop may say the glasses dropped: once every half minute. */
+        private const val GLASSES_LINE_MS = 30_000L
+
+        /** Set on the intent when the loop was started from the glasses' own button. */
+        const val EXTRA_GLASSES = "com.basira.phone.EXTRA_GLASSES"
         private const val NOTIFICATION_ID = 41
 
         @Volatile var instance: CameraLoopService? = null
@@ -257,8 +333,9 @@ class CameraLoopService : Service(), LifecycleOwner {
          * Returns false when the system refuses a foreground service from the background, which is
          * the one thing Android 12 and later can do to us here. The caller then opens the app.
          */
-        fun start(context: Context): Boolean {
+        fun start(context: Context, glasses: Boolean = false): Boolean {
             val intent = Intent(context, CameraLoopService::class.java)
+            if (glasses) intent.putExtra(EXTRA_GLASSES, true)
             val started = runCatching { ContextCompat.startForegroundService(context, intent) }
             Trace.event(
                 context,

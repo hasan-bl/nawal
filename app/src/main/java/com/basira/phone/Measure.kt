@@ -53,30 +53,35 @@ object Measure {
         withContext(Dispatchers.Default) {
             val lines = mutableListOf<String>()
             val encoder = hevcEncoder()
-            lines += "measure: source jpeg=" + phone.size + " bytes heic=" +
+            // Every line of one run carries the same id, so five identical sentences in a log are
+            // five runs and not one run logged five times.
+            val run = "measure[" + (System.currentTimeMillis() % 100000L) + "]: "
+            lines += run + "source jpeg=" + phone.size + " bytes heic=" +
                 (heic?.size?.toString() ?: "none") + " runs=" + RUNS +
                 " (median/min/max ms, size is the long edge)"
-            lines += "measure: hevc_encoder=" + encoder
-            lines += "measure: size | jpeg_dec | jpeg_enc | jpeg_bytes | heic_dec | heic_bytes"
+            lines += run + "hevc_encoder=" + encoder
+            lines += run + "size | jpeg_dec | jpeg_enc | jpeg_bytes | heic_dec | heic_bytes"
             var jpegDecodeTotal = 0.0
             for (size in SIZES) {
                 val jpeg = Photo.shrink(phone, size, QUALITY)
                 if (jpeg.isEmpty()) {
-                    lines += "measure: size=" + size + " skipped, the frame could not be scaled"
+                    lines += run + "size=" + size + " skipped, the frame could not be scaled"
                     continue
                 }
                 val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                 if (bitmap == null) {
-                    lines += "measure: size=" + size + " skipped, jpeg decode failed"
+                    lines += run + "size=" + size + " skipped, jpeg decode failed"
                     continue
                 }
                 val jpegDecode = time(RUNS) { decodeWidth(jpeg) }
                 val jpegEncode = time(RUNS) { encodeSize(bitmap, Bitmap.CompressFormat.JPEG) }
                 jpegDecodeTotal += jpegDecode.median
-                lines += "measure: size=" + size +
+                lines += run + "size=" + size +
                     " jpeg_dec=" + jpegDecode.ms() +
                     " jpeg_enc=" + jpegEncode.ms() +
-                    " jpeg_bytes=" + jpegDecode.bytes +
+                    // The byte size is the encoded frame itself, measured once, never taken from
+                    // a timing result: that is how it came out as the pixel width before.
+                    " jpeg_bytes=" + jpeg.size +
                     " pixels=" + bitmap.width + "x" + bitmap.height
                 bitmap.recycle()
             }
@@ -84,23 +89,23 @@ object Measure {
             if (heic != null) {
                 val bitmap = Images.bitmap(heic)
                 if (bitmap == null) {
-                    lines += "measure: heic skipped, the frame could not be decoded"
+                    lines += run + "heic skipped, the frame could not be decoded"
                 } else {
                     val samePixels = Images.jpeg(bitmap)
                     val heicDecode = time(RUNS) { decodeWidth(heic) }
                     val jpegDecode = if (samePixels != null) time(RUNS) { decodeWidth(samePixels) } else null
-                    lines += "measure: native pixels=" + bitmap.width + "x" + bitmap.height +
+                    lines += run + "native pixels=" + bitmap.width + "x" + bitmap.height +
                         " heic_dec=" + heicDecode.ms() +
                         " heic_bytes=" + heic.size +
                         " jpeg_same_pixels_dec=" + (jpegDecode?.ms() ?: "n/a") +
                         " jpeg_same_pixels_bytes=" + (samePixels?.size ?: -1)
-                    lines += "measure: totals jpeg_dec_sizes=" + fmt(jpegDecodeTotal) +
+                    lines += run + "totals jpeg_dec_sizes=" + fmt(jpegDecodeTotal) +
                         " heic_dec_native=" + fmt(heicDecode.median) +
                         " jpeg_dec_native=" + fmt(jpegDecode?.median ?: 0.0)
                     bitmap.recycle()
                 }
             } else {
-                lines += "measure: heic skipped, the glasses are not connected"
+                lines += run + "heic skipped, the glasses are not connected"
             }
             for (line in lines) Trace.event(context, line)
             lines
@@ -108,10 +113,12 @@ object Measure {
 
     /** The one Arabic sentence he hears: which format is faster, and by how much. */
     fun summary(lines: List<String>): String {
-        val totals = lines.lastOrNull { it.startsWith("measure: totals ") }
+        val totals = lines.lastOrNull { it.contains("totals jpeg_dec_sizes=") }
             ?: return "القياس تمّ، لكن المقارنة لم تكتمل لأن النظارة غير متصلة."
-        val heic = totals.substringAfter("heic_dec_native=").trim().toDoubleOrNull()
-        val jpeg = totals.substringAfter("jpeg_dec_native=").trim().toDoubleOrNull()
+        // Each value ends at the space: trimming the rest of the line left "9.4 jpeg_dec_native=9.3"
+        // and toDoubleOrNull returned null, which is why the sentence said "incomplete" every time.
+        val heic = totals.substringAfter("heic_dec_native=").substringBefore(' ').trim().toDoubleOrNull()
+        val jpeg = totals.substringAfter("jpeg_dec_native=").substringBefore(' ').trim().toDoubleOrNull()
         if (heic == null || jpeg == null || heic <= 0.0 || jpeg <= 0.0) {
             return "القياس تمّ، لكن المقارنة لم تكتمل."
         }
