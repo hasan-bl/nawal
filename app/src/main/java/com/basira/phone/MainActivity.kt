@@ -235,6 +235,34 @@ class MainActivity : ComponentActivity() {
      * Bluetooth, then straight into the glasses flow: one press, and the trace says what Android
      * granted so a refusal is never silent.
      */
+    /** A glasses shot waiting on the SDK's own camera permission. */
+    private var pendingGlassesShot = false
+
+    /**
+     * The Meta AI app's grant screen for the glasses camera. Its answer is a DatResult, and it is
+     * written down as it is: a refusal has to say why, not go quiet.
+     */
+    private val glassesCameraPermission = registerForActivityResult(Glasses.cameraPermissionContract()) { result ->
+        val permStatus = result.getOrNull()
+        val granted = permStatus is com.meta.wearable.dat.core.types.PermissionStatus.Granted
+        Trace.event(
+            this,
+            "glasses: permission result status=" + permStatus + " granted=" + granted +
+                " error=" + result.errorOrNull().toString(),
+        )
+        if (granted) {
+            if (pendingGlassesShot) {
+                pendingGlassesShot = false
+                lifecycleScope.launch { shootWithGlasses() }
+            }
+        } else {
+            pendingGlassesShot = false
+            val line = "لم يُسمح لكاميرا النظارة. افتح تطبيق ميتا، واسمح لإبصار بالكاميرا، ثم أعد المحاولة."
+            status = line
+            Speak.say(this, line)
+        }
+    }
+
     private val glassesPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         Trace.event(this, "glasses-permission: " + grants.entries.joinToString(",") { it.key + "=" + it.value })
         val line = Glasses.diagnosisLine(this)
@@ -1156,25 +1184,17 @@ class MainActivity : ComponentActivity() {
                         Glasses.register(this@MainActivity)
                     } else {
                         lifecycleScope.launch {
-                            Speak.sayNext(context, "أصوّر بالنظارة")
-                            val raw = Glasses.photoOrNull()
-                            if (raw == null) {
-                                val failed = "تعذّر التصوير بالنظارة. " + Glasses.lastError
-                                status = failed
-                                Speak.say(context, failed)
+                            // The glasses camera is a permission the Meta AI app holds, not one
+                            // Android gives us: ask the SDK, and open its screen when it is missing.
+                            if (!Glasses.checkCamera(this@MainActivity)) {
+                                pendingGlassesShot = true
+                                val ask = "أحتاج إذن كاميرا النظارة من تطبيق ميتا. سأفتحه الآن."
+                                status = ask
+                                Speak.say(context, ask)
+                                glassesCameraPermission.launch(com.meta.wearable.dat.core.types.Permission.CAMERA)
                                 return@launch
                             }
-                            val bytes = withContext(Dispatchers.IO) {
-                                Photo.shrink(raw, Photo.edge(this@MainActivity))
-                            }
-                            val text = answer(bytes)
-                            if (text.isBlank()) {
-                                status = "لم يصل وصف من صورة النظارة"
-                                Speak.say(context, "لم يصل وصف من صورة النظارة")
-                            } else {
-                                status = text
-                                Speak.say(context, text)
-                            }
+                            shootWithGlasses()
                         }
                     }
                 },
@@ -2447,6 +2467,37 @@ class MainActivity : ComponentActivity() {
 
     /** One photo, one description, spoken. */
     /** One description at a time. A second caller waits; nothing in flight is ever cancelled. */
+    /**
+     * One photo from the glasses, described by the same engine as a phone frame.
+     *
+     * Every step says its outcome: permission, capture, bytes, and whether a description came back.
+     */
+    private suspend fun shootWithGlasses() {
+        Trace.event(this, "glasses: shooting, " + Glasses.devModeLine(this))
+        status = "أصوّر بالنظارة"
+        Speak.sayNext(this, "أصوّر بالنظارة")
+        val raw = Glasses.photoOrNull()
+        if (raw == null) {
+            val failed = "تعذّر التصوير بالنظارة. " + Glasses.lastError
+            Trace.event(this, "glasses: capture gave nothing: " + Glasses.lastError)
+            status = failed
+            Speak.say(this, failed)
+            return
+        }
+        val edge = Photo.edge(this)
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        Trace.event(this, "glasses: frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
+        val text = answer(bytes)
+        if (text.isBlank()) {
+            Trace.event(this, "glasses: no description from the frame")
+            status = "لم يصل وصف من صورة النظارة"
+            Speak.say(this, "لم يصل وصف من صورة النظارة")
+        } else {
+            status = text
+            Speak.say(this, text)
+        }
+    }
+
     private suspend fun describeOnce(): String = describeLock.withLock { describeLocked() }
 
     private suspend fun describeLocked(): String {

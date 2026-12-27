@@ -21,6 +21,8 @@ import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
+import com.meta.wearable.dat.core.types.Permission
+import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -250,6 +252,44 @@ object Glasses {
     }
 
     /**
+     * The SDK's own permission screen, in the Meta AI app.
+     *
+     * The glasses camera is not an Android permission: the SDK sends the Meta AI app
+     * `fb-viewapp://stella/permissions/request?devicePermission=CAMERA&metaAppId=...&appPackageName=...`
+     * and the answer comes back as `permission_granted` = ALLOW_ONCE / ALLOW_ALWAYS. That is the
+     * step OmniLens shows as "allow the camera", and the step 2.11.16 never asked for.
+     */
+    fun cameraPermissionContract() = Wearables.RequestPermissionContract()
+
+    /** Asks the SDK whether the glasses camera is allowed right now, and writes the answer down. */
+    suspend fun checkCamera(context: Context): Boolean {
+        val result = runCatching { Wearables.checkPermissionStatus(Permission.CAMERA) }.getOrElse { failure ->
+            Trace.event(context, "glasses: permission check threw " + failure.javaClass.simpleName +
+                ": " + (failure.message ?: ""))
+            return false
+        }
+        val status = result.getOrNull()
+        val granted = status is PermissionStatus.Granted
+        Trace.event(
+            context,
+            "glasses: permission CAMERA status=" + status + " granted=" + granted +
+                " error=" + result.errorOrNull().toString(),
+        )
+        return granted
+    }
+
+    /**
+     * The SDK's own record of the registration, read from its preferences: devMode true here means
+     * a registration completed in Developer Mode, not that a flag was set by us.
+     */
+    fun devModeLine(context: Context): String {
+        val prefs = context.getSharedPreferences("dat_registration", Context.MODE_PRIVATE)
+        val flag = runCatching { prefs.getBoolean("is_dev_mode", false) }.getOrDefault(false)
+        val devices = runCatching { Wearables.devices.value.size }.getOrDefault(0)
+        return "devModePrefs=" + flag + " registration=" + registrationName() + " devices=" + devices
+    }
+
+    /**
      * What the phone actually has, in the words the app can say and the trace can keep.
      *
      * The SDK decides everything - availability, registration, a device - from the Meta AI app on
@@ -280,6 +320,7 @@ object Glasses {
         lines += "bt connect=" + granted(context, Manifest.permission.BLUETOOTH_CONNECT) +
             " scan=" + granted(context, Manifest.permission.BLUETOOTH_SCAN) +
             " sdk=" + Build.VERSION.SDK_INT
+        lines += devModeLine(context)
         lines += "registration=" + registrationName() +
             " devMode=" + runCatching { Wearables.isDevMode }.getOrDefault(false) +
             " devices=" + runCatching { Wearables.devices.value.size }.getOrDefault(0)
