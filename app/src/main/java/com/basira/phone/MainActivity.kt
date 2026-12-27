@@ -231,6 +231,18 @@ class MainActivity : ComponentActivity() {
     private var pendingLoop = false
     private var pendingRead = false
 
+    /**
+     * Bluetooth, then straight into the glasses flow: one press, and the trace says what Android
+     * granted so a refusal is never silent.
+     */
+    private val glassesPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        Trace.event(this, "glasses-permission: " + grants.entries.joinToString(",") { it.key + "=" + it.value })
+        val line = Glasses.diagnosisLine(this)
+        status = line
+        Speak.say(this, line)
+        if (!Glasses.registered()) Glasses.register(this)
+    }
+
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         Trace.event(this, "camera-permission: " + granted)
         if (granted) {
@@ -1129,24 +1141,32 @@ class MainActivity : ComponentActivity() {
             Button(
                 onClick = {
                     Trace.event(context, "press: glasses")
-                    if (!Glasses.registered()) {
-                        val line = Glasses.stateLine(context)
-                        status = line
-                        Speak.say(context, line)
+                    // What the phone actually has, before the SDK is asked anything: installed app,
+                    // its version, and who accepts the registration link. That is the answer to
+                    // "why did a website open", and it is written down every press.
+                    Glasses.diagnose(context)
+                    val line = Glasses.diagnosisLine(context)
+                    status = line
+                    Speak.say(context, line)
+                    val missing = Glasses.missingBluetoothPermissions(context)
+                    if (missing.isNotEmpty()) {
+                        Trace.event(context, "glasses: asking for " + missing.joinToString(","))
+                        glassesPermission.launch(missing)
+                    } else if (!Glasses.registered()) {
                         Glasses.register(this@MainActivity)
                     } else {
                         lifecycleScope.launch {
-                            status = "أصوّر بالنظارة"
                             Speak.sayNext(context, "أصوّر بالنظارة")
                             val raw = Glasses.photoOrNull()
                             if (raw == null) {
-                                val line = "تعذّر التصوير بالنظارة. " + Glasses.lastError
-                                status = line
-                                Speak.say(context, line)
+                                val failed = "تعذّر التصوير بالنظارة. " + Glasses.lastError
+                                status = failed
+                                Speak.say(context, failed)
                                 return@launch
                             }
-                            val edge = Photo.edge(this@MainActivity)
-                            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+                            val bytes = withContext(Dispatchers.IO) {
+                                Photo.shrink(raw, Photo.edge(this@MainActivity))
+                            }
                             val text = answer(bytes)
                             if (text.isBlank()) {
                                 status = "لم يصل وصف من صورة النظارة"
@@ -1159,7 +1179,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
-                    contentDescription = "النظارة: صوّر وصفاً بكاميرا النظارة"
+                    contentDescription = "النظارة: تسجيل أو تصوير وصف بكاميرا النظارة"
                 },
             ) { Text("النظارة", fontSize = 20.sp) }
             Text(

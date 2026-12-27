@@ -1,9 +1,13 @@
 package com.basira.phone
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import com.meta.wearable.dat.camera.Camera
@@ -18,6 +22,7 @@ import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.RegistrationState
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -68,6 +73,15 @@ object Glasses {
         }
         val value = result.getOrNull()
         ready = true
+        // Every error the SDK reports is written down as it comes: a failed registration that says
+        // nothing is what left us guessing last time.
+        runCatching {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                Wearables.registrationErrorStream.collect { error ->
+                    Trace.event(application, "glasses: registration error " + error.toString())
+                }
+            }
+        }
         Trace.event(
             application,
             "glasses: initialize ok=" + (value?.isSuccess ?: false) +
@@ -233,6 +247,90 @@ object Glasses {
         }
         Trace.event(context, "glasses: stream live")
         return true
+    }
+
+    /**
+     * What the phone actually has, in the words the app can say and the trace can keep.
+     *
+     * The SDK decides everything - availability, registration, a device - from the Meta AI app on
+     * this phone. When it says UNAVAILABLE it does not tell us why, so we ask Android directly:
+     * is the app installed, which version, and does anything at all accept the link the SDK sends
+     * (`fb-viewapp://stella/...`)? A browser in that list is the answer to "why did a website
+     * open" - it means no Meta AI app claimed the link.
+     */
+    fun diagnose(context: Context): String {
+        val lines = mutableListOf<String>()
+        val pm = context.packageManager
+        for (name in listOf("com.facebook.stella", "com.facebook.stella_debug")) {
+            val version = runCatching {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(name, 0).versionName
+            }.getOrNull()
+            lines += "app " + name + " installed=" + (version != null) + " version=" + (version ?: "none")
+        }
+        for (link in listOf("fb-viewapp://stella/dat?action=register", "fb-viewapp://stella/registration?action=register")) {
+            val handlers = runCatching {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse(link)), 0)
+                    .map { it.activityInfo.packageName }
+                    .distinct()
+            }.getOrDefault(emptyList())
+            lines += "handlers " + link + " -> " + (if (handlers.isEmpty()) "none" else handlers.joinToString(","))
+        }
+        lines += "bt connect=" + granted(context, Manifest.permission.BLUETOOTH_CONNECT) +
+            " scan=" + granted(context, Manifest.permission.BLUETOOTH_SCAN) +
+            " sdk=" + Build.VERSION.SDK_INT
+        lines += "registration=" + registrationName() +
+            " devMode=" + runCatching { Wearables.isDevMode }.getOrDefault(false) +
+            " devices=" + runCatching { Wearables.devices.value.size }.getOrDefault(0)
+        val text = lines.joinToString(" | ")
+        Trace.event(context, "glasses: diag " + text)
+        return text
+    }
+
+    private fun granted(context: Context, permission: String): Boolean =
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    /** The Bluetooth permissions the session needs at runtime on Android 12 and later. */
+    fun missingBluetoothPermissions(context: Context): Array<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyArray()
+        return listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+            .filter { !granted(context, it) }
+            .toTypedArray()
+    }
+
+    /**
+     * One plain Arabic sentence naming the first thing that is actually wrong, read from the phone
+     * rather than from the SDK's state. This is what he hears before the registration link opens.
+     */
+    fun diagnosisLine(context: Context): String {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val stella = runCatching { pm.getPackageInfo("com.facebook.stella", 0) }.getOrNull()
+        if (stella == null) {
+            return "تطبيق ميتا غير مثبّت على هذا الهاتف، والتسجيل يحتاجه. ثبّته من المتجر ثم أعد المحاولة."
+        }
+        val handlers = runCatching {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("fb-viewapp://stella/registration")), 0)
+                .map { it.activityInfo.packageName }
+                .distinct()
+        }.getOrDefault(emptyList())
+        val stellaHandles = handlers.any { it.startsWith("com.facebook.stella") }
+        if (!stellaHandles) {
+            val who = if (handlers.isEmpty()) "لا شيء" else handlers.joinToString("، ")
+            return "تطبيق ميتا مثبّت بإصدار " + (stella.versionName ?: "غير معروف") +
+                "، لكنه لا يستقبل رابط التسجيل. الرابط يفتح عند: " + who + ". حدّث تطبيق ميتا من المتجر."
+        }
+        val major = (stella.versionName ?: "").substringBefore('.').toIntOrNull() ?: 0
+        if (major in 1 until 302) {
+            return "إصدار تطبيق ميتا " + major + "، والتسجيل يحتاج 302 أو أحدث. حدّثه من المتجر."
+        }
+        val missing = missingBluetoothPermissions(context)
+        if (missing.isNotEmpty()) {
+            return "أحتاج إذن البلوتوث أولاً، وإلا لا يرى إبصار النظارة."
+        }
+        return "تطبيق ميتا جاهز بإصدار " + (stella.versionName ?: "") + ". سأفتح تسجيل النظارة الآن."
     }
 
     /** Closes the stream and the session; the next photo opens them again. */

@@ -11,11 +11,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The DAT SDK reaches the Meta AI app over Bluetooth; without this the session never starts. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:maxSdkVersion="30" />
+    <!-- Android 12 and later: the session needs CONNECT at runtime, and scanning is what finds the
+         glasses; neverForLocation says the scan is not used to derive a location. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
 
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="fb-viewapp" />
         </intent>
         <package android:name="com.facebook.stella" />
         <package android:name="com.facebook.stella_debug" />
