@@ -242,6 +242,9 @@ class MainActivity : ComponentActivity() {
     /** True when this run takes its frames from the glasses, whatever the switch says. */
     private var loopGlassesOverride = false
 
+    /** True while the in-app loop runs: frames come from the live stream, not from a photo. */
+    private var preferVideoFrame = false
+
     /** A voice command waiting on the SDK's microphone permission. */
     private var pendingVoice = false
 
@@ -834,6 +837,32 @@ class MainActivity : ComponentActivity() {
                     contentDescription = "الإعدادات"
                 },
             ) { Text("الإعدادات", fontSize = 20.sp) }
+
+            // Fourteenth control, appended after the thirteen he knows: it says which camera the
+            // app uses and switches between them on one press. Nothing above it moved.
+            Button(
+                onClick = {
+                    val next = !GlassesPrefs.enabled(context)
+                    GlassesPrefs.set(context, next)
+                    Trace.event(context, "press: source-toggle " + next)
+                    val line = if (next) {
+                        "المصدر: النظارة. الصورة والوصف المستمر من النظارة، والنظارة تبقى متصلة للصوت."
+                    } else {
+                        "المصدر: الجوال. النظارة تبقى متصلة للصوت وأزرارها تعمل."
+                    }
+                    status = line
+                    Speak.say(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "مصدر الكاميرا: النظارة أو الجوال"
+                    stateDescription = if (GlassesPrefs.enabled(context)) "النظارة" else "الجوال"
+                },
+            ) {
+                Text(
+                    if (GlassesPrefs.enabled(context)) "المصدر: النظارة" else "المصدر: الجوال",
+                    fontSize = 20.sp,
+                )
+            }
             }
         }
     }
@@ -2741,7 +2770,7 @@ class MainActivity : ComponentActivity() {
         Trace.event(this, "glasses: shooting, " + Glasses.devModeLine(this))
         status = "أصوّر بالنظارة"
         Speak.sayNext(this, "أصوّر بالنظارة")
-        val raw = Glasses.photoOrNull()
+        val raw = if (preferVideoFrame) videoFrame() else Glasses.photoOrNull()
         if (raw == null) {
             val failed = "تعذّر التصوير بالنظارة. " + Glasses.lastError
             Trace.event(this, "glasses: capture gave nothing: " + Glasses.lastError)
@@ -2776,6 +2805,23 @@ class MainActivity : ComponentActivity() {
             return@withLock ""
         }
         describeLocked()
+    }
+
+    /**
+     * A frame from the live stream, for the continuous loop.
+     *
+     * The loop never takes a photo: each photo makes the glasses play their shutter sound. If the
+     * stream is not delivering, the reason is said out loud and no photo is taken.
+     */
+    private suspend fun videoFrame(): ByteArray? {
+        val frame = Glasses.latestVideoFrame()
+        if (frame != null) return frame
+        if (!Glasses.startVideo(this)) {
+            Trace.event(this, "loop: video failed " + Glasses.lastError)
+            Speak.say(this, "تعذّر تشغيل بث النظارة. " + Glasses.lastError)
+            return null
+        }
+        return Glasses.latestVideoFrame()
     }
 
     /** The glasses' own button: a press is a photo, a hold toggles the continuous loop. */
@@ -3212,6 +3258,7 @@ class MainActivity : ComponentActivity() {
         }
         running = true
         loopRunning = true
+        preferVideoFrame = glassesSource()
         lastSpoken = ""
         rateWarned = false
         status = "بدأ الوصف المستمر، صورة كل " + intervalSec + " ثوانٍ"
@@ -3259,6 +3306,10 @@ class MainActivity : ComponentActivity() {
         val was = running
         running = false
         loopGlassesOverride = false
+        preferVideoFrame = false
+        // The stream is only there for the loop; leaving it open would keep the glasses and the
+        // phone busy for nothing. The session stays, so the voice and the button keep working.
+        Glasses.stopVideo(this)
         loopRunning = false
         loop?.cancel()
         loop = null

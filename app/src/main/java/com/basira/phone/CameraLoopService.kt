@@ -112,7 +112,18 @@ class CameraLoopService : Service(), LifecycleOwner {
         // The source is chosen once, here: with the glasses on, the phone camera is never opened.
         if (glassesSource()) {
             Trace.event(this, "loop service: source=glasses forced=" + forcedGlasses + ", phone camera not bound")
-            startLoop()
+            lifecycleScope.launch {
+                // Video, not photos: a photo makes the glasses play their shutter sound on every
+                // frame, and he hears it. If the stream will not start, the loop says why and stops
+                // rather than falling back to a photo in silence.
+                if (!Glasses.startVideo(this@CameraLoopService)) {
+                    Trace.event(this@CameraLoopService, "loop service: video failed " + Glasses.lastError)
+                    Speak.sayTimed(this@CameraLoopService, "تعذّر تشغيل بث النظارة. " + Glasses.lastError) { }
+                    stopSelf()
+                    return@launch
+                }
+                startLoop()
+            }
             return
         }
         val providerFuture = ProcessCameraProvider.getInstance(this)
@@ -230,19 +241,17 @@ class CameraLoopService : Service(), LifecycleOwner {
      * without a word would describe the wrong place, which is worse than saying nothing.
      */
     private suspend fun glassesFrame(): ByteArray? {
-        val first = Glasses.photoOrNull()
-        if (first != null) return first
-        Trace.event(this, "loop service: glasses frame failed " + Glasses.lastError + ", one retry")
-        Glasses.shutdown()
-        val second = Glasses.photoOrNull()
-        if (second == null) {
-            Trace.event(this, "loop service: glasses retry failed " + Glasses.lastError)
-            if (System.currentTimeMillis() - lastGlassesLineAt > GLASSES_LINE_MS) {
-                lastGlassesLineAt = System.currentTimeMillis()
-                Speak.sayTimed(this, "انقطع اتصال النظارة. " + Glasses.lastError) { }
-            }
+        // The live stream's newest frame: no shutter, and the phone keeps decoding nothing.
+        val frame = Glasses.latestVideoFrame()
+        if (frame != null) return frame
+        Trace.event(this, "loop service: no video frame (" + Glasses.lastError + "), one retry")
+        Glasses.stopVideo(this)
+        if (Glasses.startVideo(this)) return Glasses.latestVideoFrame()
+        if (System.currentTimeMillis() - lastGlassesLineAt > GLASSES_LINE_MS) {
+            lastGlassesLineAt = System.currentTimeMillis()
+            Speak.sayTimed(this, "انقطع بث النظارة. " + Glasses.lastError) { }
         }
-        return second
+        return null
     }
 
     /** The shared tail: gates, description, speech. The source only changes where bytes came from. */
@@ -295,6 +304,7 @@ class CameraLoopService : Service(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        Glasses.stopVideo(this)
         loop?.cancel()
         loop = null
         runCatching { registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP) }

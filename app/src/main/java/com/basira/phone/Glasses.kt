@@ -16,6 +16,7 @@ import com.meta.wearable.dat.camera.addCamera
 import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.StreamState
+import com.meta.wearable.dat.camera.types.VideoFrame
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
@@ -81,6 +82,21 @@ object Glasses {
     @Volatile
     var lastSessionOpenedNew: Boolean = false
         private set
+
+    /**
+     * The newest frame of the live video, as JPEG.
+     *
+     * The continuous loop reads this instead of calling capturePhoto: a photo makes the glasses play
+     * their shutter sound every time, and a stream does not. By default the SDK decodes on the phone
+     * and hands YUV pixels, so no decoder of ours is involved.
+     */
+    @Volatile
+    private var latestFrame: ByteArray? = null
+    @Volatile
+    private var latestFrameAt: Long = 0L
+    private var frameIndex = 0L
+    private var videoJob: Job? = null
+    private var videoScope: CoroutineScope? = null
 
     /** The listener on the glasses' own controls; one at a time. */
     private var inputsJob: Job? = null
@@ -535,11 +551,124 @@ object Glasses {
         return "تطبيق ميتا جاهز بإصدار " + (stella.versionName ?: "") + ". سأفتح تسجيل النظارة الآن."
     }
 
+    /**
+     * Starts the live video and keeps the newest frame.
+     *
+     * Returns false with [lastError] set when the stream cannot start; the caller then says why and
+     * does not fall back to a photo, because a photo would bring the shutter sound back.
+     */
+    suspend fun startVideo(context: Context): Boolean {
+        if (videoJob != null && latestFrame != null) return true
+        if (!streaming(context)) return false
+        val live = stream ?: return false
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        videoScope = scope
+        videoJob = scope.launch {
+            Trace.event(context, "video: collecting frames")
+            // The stream's own error channel, written down as it comes: an interruption must have a
+            // reason in the trace, not just a gap in the frames.
+            launch {
+                live.errorStream.collect { error ->
+                    Trace.event(context, "video: stream error " + error)
+                }
+            }
+            live.videoStream.collect { frame: VideoFrame ->
+                frameIndex++
+                val started = System.currentTimeMillis()
+                val jpeg = frameToJpeg(context, frame)
+                if (jpeg != null) {
+                    latestFrame = jpeg
+                    latestFrameAt = System.currentTimeMillis()
+                    Trace.event(
+                        context,
+                        "video: frame index=" + frameIndex + " source=video " +
+                            frame.width + "x" + frame.height +
+                            " bytes=" + jpeg.size +
+                            " compressed=" + frame.isCompressed +
+                            " convert_ms=" + (System.currentTimeMillis() - started),
+                    )
+                }
+            }
+        }
+        // Wait for the first frame so the caller knows the stream is really delivering.
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (latestFrame == null && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(100L)
+        }
+        if (latestFrame == null) {
+            lastError = "بث النظارة لم يعطِ صورة"
+            Trace.event(context, "video: no frame within 15s, state=" + live.state.value.name)
+            return false
+        }
+        return true
+    }
+
+    /** The newest frame as JPEG, or null when the stream has not delivered one yet. */
+    fun latestVideoFrame(): ByteArray? = latestFrame
+
+    /** How old the newest frame is, in milliseconds. */
+    fun latestFrameAgeMs(): Long = if (latestFrameAt == 0L) Long.MAX_VALUE else System.currentTimeMillis() - latestFrameAt
+
+    fun stopVideo(context: Context) {
+        videoJob?.cancel()
+        videoJob = null
+        videoScope?.cancel()
+        videoScope = null
+        latestFrame = null
+        latestFrameAt = 0L
+        Trace.event(context, "video: stopped")
+    }
+
+    /**
+     * One video frame as JPEG.
+     *
+     * The SDK decodes on the phone by default and the buffer holds YUV 4:2:0; the layout here is
+     * NV21, which is what Android's own camera pipeline produces. A frame that arrives compressed
+     * (only if compressVideo was turned on) is not decoded here: it is reported instead of guessed
+     * at.
+     */
+    private fun frameToJpeg(context: Context, frame: VideoFrame): ByteArray? {
+        if (frame.isCompressed || frame.isCodecConfig) {
+            Trace.event(
+                context,
+                "video: compressed frame ignored compressed=" + frame.isCompressed +
+                    " config=" + frame.isCodecConfig,
+            )
+            return null
+        }
+        val width = frame.width
+        val height = frame.height
+        if (width <= 0 || height <= 0) return null
+        val bytes = runCatching {
+            val copy = ByteArray(frame.buffer.remaining())
+            frame.buffer.duplicate().get(copy)
+            copy
+        }.getOrNull() ?: return null
+        val expected = width * height * 3 / 2
+        if (bytes.size < expected) {
+            Trace.event(context, "video: short frame bytes=" + bytes.size + " expected=" + expected)
+            return null
+        }
+        return runCatching {
+            val out = ByteArrayOutputStream()
+            val image = android.graphics.YuvImage(
+                bytes,
+                android.graphics.ImageFormat.NV21,
+                width,
+                height,
+                null,
+            )
+            if (!image.compressToJpeg(android.graphics.Rect(0, 0, width, height), 90, out)) null
+            else out.toByteArray()
+        }.getOrNull()
+    }
+
     /** "reused" when the last frame rode a live session, "new" when one had to be opened. */
     fun sessionLabel(): String = if (lastSessionOpenedNew) "new" else "reused"
 
     /** Closes the stream and the session; the next photo opens them again. */
     fun shutdown() {
+        app?.let { stopVideo(it) }
         runCatching { stream?.stop() }
         runCatching { camera?.stop() }
         runCatching { session?.stop() }
