@@ -228,6 +228,7 @@ class MainActivity : ComponentActivity() {
     private fun Modifier.silent(): Modifier = if (hideTexts) clearAndSetSemantics { } else this
 
     private var pendingDescribe = false
+    private var pendingMeasure = false
     private var pendingLoop = false
     private var pendingRead = false
 
@@ -306,6 +307,7 @@ class MainActivity : ComponentActivity() {
                     pendingLoop -> { pendingLoop = false; startLoop() }
                     pendingRead -> { pendingRead = false; readTextHere() }
                     pendingDescribe -> { pendingDescribe = false; describeOnce() }
+                    pendingMeasure -> { pendingMeasure = false; runMeasure() }
                 }
             }
         } else {
@@ -1252,6 +1254,31 @@ class MainActivity : ComponentActivity() {
                     contentDescription = "الأمر الصوتي: ابحث عن شيء، أو صوّر، أو وصف"
                 },
             ) { Text("الأمر الصوتي", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: measure")
+                    lifecycleScope.launch {
+                        if (!hasCameraPermission()) {
+                            pendingMeasure = true
+                            val ask = "أحتاج إذن الكاميرا للقياس."
+                            status = ask
+                            Speak.say(context, ask)
+                            permission.launch(Manifest.permission.CAMERA)
+                            return@launch
+                        }
+                        if (!openCameraAndWait()) {
+                            val line = "تعذّر فتح الكاميرا للقياس"
+                            status = line
+                            Speak.say(context, line)
+                            return@launch
+                        }
+                        runMeasure()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp).semantics {
+                    contentDescription = "قياس السرعة: JPEG و HEIC في ثلاث دقات"
+                },
+            ) { Text("قياس السرعة", fontSize = 18.sp) }
             Text(
                 text = "قراءة النص: " + Ocr.label(context),
                 color = Color.White,
@@ -2634,6 +2661,43 @@ class MainActivity : ComponentActivity() {
         Trace.event(this, "voice: search said " + text.take(60))
         status = text
         Speak.say(this, text)
+    }
+
+    /**
+     * One frame from the phone camera, held in memory: the fixed image every measurement uses.
+     *
+     * It is taken once and never again, so the three sizes are measured on identical pixels.
+     */
+    private suspend fun measureSource(): ByteArray? {
+        val imageCapture = capture ?: openCameraAndWait()?.let { capture }
+        if (imageCapture == null) return null
+        val file = runCatching { shoot(imageCapture) }.getOrNull() ?: return null
+        val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrDefault(ByteArray(0)) }
+        file.delete()
+        return if (raw.isEmpty()) null else raw
+    }
+
+    /** The measurement he asked for: the table in the trace, one sentence in his ear. */
+    private suspend fun runMeasure() {
+        Trace.event(this, "measure: start")
+        status = "أقيس الآن"
+        Speak.say(this, "أقيس الآن")
+        val raw = measureSource()
+        if (raw == null) {
+            Trace.event(this, "measure: no source frame")
+            status = "تعذّر التصوير للقياس"
+            Speak.say(this, "تعذّر التصوير للقياس")
+            return
+        }
+        // A glasses frame gives the HEIC side of the comparison; without the glasses only JPEG
+        // is measured and the table says so instead of inventing a number.
+        val heic = if (Glasses.registered()) Glasses.photoOrNull() else null
+        if (heic == null) Trace.event(this, "measure: no heic frame, glasses=" + Glasses.registered())
+        val lines = Measure.run(this, raw, heic)
+        val summary = Measure.summary(lines)
+        Trace.event(this, "measure: summary " + summary)
+        status = summary
+        Speak.say(this, summary)
     }
 
     /**
