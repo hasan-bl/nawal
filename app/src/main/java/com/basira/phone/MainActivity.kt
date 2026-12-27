@@ -238,11 +238,36 @@ class MainActivity : ComponentActivity() {
     /** A glasses shot waiting on the SDK's own camera permission. */
     private var pendingGlassesShot = false
 
+    /** A voice command waiting on the SDK's microphone permission. */
+    private var pendingVoice = false
+
+    /** The same Meta AI screen, this time for the glasses microphone. */
+    private val glassesMicPermission = registerForActivityResult(Glasses.permissionContract()) { result ->
+        val permStatus = result.getOrNull()
+        val granted = permStatus is com.meta.wearable.dat.core.types.PermissionStatus.Granted
+        Trace.event(
+            this,
+            "glasses: mic permission result status=" + permStatus + " granted=" + granted +
+                " error=" + result.errorOrNull().toString(),
+        )
+        if (granted) {
+            if (pendingVoice) {
+                pendingVoice = false
+                lifecycleScope.launch { runVoiceCommand() }
+            }
+        } else {
+            pendingVoice = false
+            val line = "لم يُسمح بمايك النظارة. افتح تطبيق ميتا، واسمح لإبصار بالمايك، ثم أعد المحاولة."
+            status = line
+            Speak.say(this, line)
+        }
+    }
+
     /**
      * The Meta AI app's grant screen for the glasses camera. Its answer is a DatResult, and it is
      * written down as it is: a refusal has to say why, not go quiet.
      */
-    private val glassesCameraPermission = registerForActivityResult(Glasses.cameraPermissionContract()) { result ->
+    private val glassesCameraPermission = registerForActivityResult(Glasses.permissionContract()) { result ->
         val permStatus = result.getOrNull()
         val granted = permStatus is com.meta.wearable.dat.core.types.PermissionStatus.Granted
         Trace.event(
@@ -1202,6 +1227,31 @@ class MainActivity : ComponentActivity() {
                     contentDescription = "النظارة: تسجيل أو تصوير وصف بكاميرا النظارة"
                 },
             ) { Text("النظارة", fontSize = 20.sp) }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: voice-command")
+                    lifecycleScope.launch {
+                        if (!Glasses.registered()) {
+                            val line = "النظارة غير مسجّلة بعد. اضغط زر النظارة أولاً."
+                            status = line
+                            Speak.say(context, line)
+                            return@launch
+                        }
+                        if (!Glasses.checkMicrophone(this@MainActivity)) {
+                            pendingVoice = true
+                            val ask = "أحتاج إذن مايك النظارة من تطبيق ميتا. سأفتحه الآن."
+                            status = ask
+                            Speak.say(context, ask)
+                            glassesMicPermission.launch(com.meta.wearable.dat.core.types.Permission.MICROPHONE)
+                            return@launch
+                        }
+                        runVoiceCommand()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp).semantics {
+                    contentDescription = "الأمر الصوتي: ابحث عن شيء، أو صوّر، أو وصف"
+                },
+            ) { Text("الأمر الصوتي", fontSize = 20.sp) }
             Text(
                 text = "قراءة النص: " + Ocr.label(context),
                 color = Color.White,
@@ -2467,6 +2517,125 @@ class MainActivity : ComponentActivity() {
 
     /** One photo, one description, spoken. */
     /** One description at a time. A second caller waits; nothing in flight is ever cancelled. */
+    /**
+     * One spoken command: «ابحث عن…», «صوّر», «وصف».
+     *
+     * The glasses transcribe, so what arrives here is text. Every step is written down - what was
+     * heard, what was understood, what ran - and every failure is a plain Arabic sentence.
+     */
+    private suspend fun runVoiceCommand() {
+        status = "أسمعك"
+        Speak.say(this, "أسمعك")
+        val heard = Glasses.listen(this)
+        if (heard.isNullOrBlank()) {
+            val failed = "لم أسمع أمراً. " + Glasses.lastError
+            Trace.event(this, "voice: nothing heard: " + Glasses.lastError)
+            status = failed
+            Speak.say(this, failed)
+            return
+        }
+        Trace.event(this, "voice: command \"" + heard + "\"")
+        val plain = heard
+            .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+            .replace('ى', 'ي').replace('ة', 'ه')
+        when {
+            plain.contains("ابحث") -> {
+                val question = searchTarget(plain)
+                if (question.isBlank()) {
+                    val line = "قل بعد كلمة ابحث: عن ماذا أبحث؟"
+                    status = line
+                    Speak.say(this, line)
+                } else {
+                    searchWithGlasses(question)
+                }
+            }
+            plain.contains("صور") || plain.contains("التقط") -> shootWithGlasses()
+            plain.contains("وصف") || plain.contains("صف") -> {
+                status = "أصف ما أمامي"
+                describeOnce()
+            }
+            else -> {
+                val line = "ما فهمت الأمر. قل: ابحث عن شيء، أو صوّر، أو وصف."
+                Trace.event(this, "voice: unknown command")
+                status = line
+                Speak.say(this, line)
+            }
+        }
+    }
+
+    /** The thing he asked to find, taken from the words after «ابحث عن». */
+    private fun searchTarget(plain: String): String {
+        val marker = plain.indexOf("عن ")
+        val cut = if (marker >= 0) plain.substring(marker + 3) else plain.substringAfter("ابحث", "")
+        return cut.trim().trim('.', '،', '!', '؟')
+    }
+
+    /**
+     * His search: one glasses frame, and the model asked about it instead of describing it.
+     *
+     * The device model answers, then the same translator and the same Arabic gates as a
+     * description, so the answer he hears is Arabic or nothing.
+     */
+    private suspend fun searchWithGlasses(question: String) {
+        Trace.event(this, "voice: search \"" + question + "\"")
+        if (!Local.ready(this)) {
+            val line = "البحث يحتاج نموذج الوصف على الجهاز. افتح التنزيلات ونزّله."
+            status = line
+            Speak.say(this, line)
+            return
+        }
+        if (!Translation.isReady(this)) {
+            val prepared = withContext(Dispatchers.IO) { Translation.prepare(this@MainActivity) }
+            Trace.event(this, "voice: translator prepare ok=" + prepared)
+            if (!prepared) {
+                status = Translation.NEEDS_DOWNLOAD
+                Speak.say(this, Translation.NEEDS_DOWNLOAD)
+                return
+            }
+        }
+        if (!Glasses.checkCamera(this)) {
+            pendingGlassesShot = true
+            val ask = "أحتاج إذن كاميرا النظارة من تطبيق ميتا. سأفتحه الآن."
+            status = ask
+            Speak.say(this, ask)
+            glassesCameraPermission.launch(com.meta.wearable.dat.core.types.Permission.CAMERA)
+            return
+        }
+        status = "أبحث"
+        val raw = Glasses.photoOrNull()
+        if (raw == null) {
+            val failed = "تعذّر التصوير بالنظارة. " + Glasses.lastError
+            status = failed
+            Speak.say(this, failed)
+            return
+        }
+        val edge = Photo.edge(this)
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        Trace.event(this, "voice: search frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
+        val english = withContext(Dispatchers.IO) {
+            Local.describe(this@MainActivity, bytes, question = question)
+        }
+        val cleaned = Arabic.firstSentence(Arabic.cleanEnglish(Arabic.stripNoise(english)))
+        Trace.event(this, "voice: search answer chars=" + cleaned.length)
+        if (cleaned.isBlank()) {
+            val line = "ما وصل جواب. أعد المحاولة."
+            status = line
+            Speak.say(this, line)
+            return
+        }
+        val arabic = withContext(Dispatchers.IO) { Translation.translate(this@MainActivity, cleaned) }
+        if (arabic.isNullOrBlank()) {
+            Trace.event(this, "voice: search translate failed " + (Translation.lastError ?: ""))
+            status = Translation.UNAVAILABLE
+            Speak.say(this, Translation.UNAVAILABLE)
+            return
+        }
+        val text = Arabic.arabize(arabic)
+        Trace.event(this, "voice: search said " + text.take(60))
+        status = text
+        Speak.say(this, text)
+    }
+
     /**
      * One photo from the glasses, described by the same engine as a phone frame.
      *

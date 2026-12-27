@@ -24,8 +24,13 @@ import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.speech.Speech
+import com.meta.wearable.dat.speech.SpeechConfiguration
+import com.meta.wearable.dat.speech.addSpeech
+import com.meta.wearable.dat.speech.types.TranscriptionResult
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -187,38 +192,127 @@ object Glasses {
         jpeg
     }
 
+    /** One live session, opened once and reused by the camera and by the voice. */
+    private suspend fun ensureSession(context: Context): DeviceSession? {
+        session?.let { existing ->
+            if (existing.state.value == DeviceSessionState.STARTED) return existing
+        }
+        val created = Wearables.createSession(AutoDeviceSelector())
+        if (created.isFailure) {
+            lastError = "تعذّر الاتصال بالنظارة. تأكد أنها قريبة ومشغولة."
+            Trace.event(context, "glasses: session failed " + created.errorOrNull().toString())
+            return null
+        }
+        val opened = created.getOrNull()
+        if (opened == null) {
+            lastError = "تعذّر الاتصال بالنظارة"
+            Trace.event(context, "glasses: session null")
+            return null
+        }
+        session = opened
+        opened.start()
+        val started = withTimeoutOrNull(15_000L) {
+            opened.state.first { it == DeviceSessionState.STARTED }
+        }
+        if (started == null) {
+            lastError = "النظارة لم تتصل. شغّلها وقرّبها من الهاتف."
+            Trace.event(context, "glasses: session timeout, state=" + opened.state.value.name)
+            session = null
+            return null
+        }
+        Trace.event(context, "glasses: session started")
+        return opened
+    }
+
+    /** Asks the SDK whether the glasses microphone is allowed, and writes the answer down. */
+    suspend fun checkMicrophone(context: Context): Boolean {
+        val result = runCatching { Wearables.checkPermissionStatus(Permission.MICROPHONE) }.getOrElse { failure ->
+            Trace.event(context, "glasses: mic permission check threw " + failure.javaClass.simpleName)
+            return false
+        }
+        val status = result.getOrNull()
+        val granted = status is PermissionStatus.Granted
+        Trace.event(
+            context,
+            "glasses: permission MICROPHONE status=" + status + " granted=" + granted +
+                " error=" + result.errorOrNull().toString(),
+        )
+        return granted
+    }
+
+    /**
+     * One spoken command, transcribed by the glasses themselves.
+     *
+     * The SDK's speech capability gives text, not audio: `addSpeech` then `start()`, and
+     * `transcriptions` is a StateFlow of TranscriptionResult(text, isFinal, confidence). Nothing is
+     * recorded on the phone, so the phone's microphone permission is not involved at all.
+     *
+     * Returns the final sentence, or null with [lastError] set.
+     */
+    suspend fun listen(context: Context, seconds: Long = 20L): String? = lock.withLock {
+        lastError = ""
+        if (!registered()) {
+            lastError = "النظارة غير مسجّلة بعد"
+            Trace.event(context, "voice: refused, state=" + registrationName())
+            return@withLock null
+        }
+        val active = ensureSession(context) ?: return@withLock null
+        val added = runCatching { active.addSpeech(SpeechConfiguration()) }.getOrElse { failure ->
+            lastError = "تعذّر تشغيل مايك النظارة"
+            Trace.event(context, "voice: addSpeech threw " + failure.javaClass.simpleName)
+            return@withLock null
+        }
+        if (added.isFailure) {
+            lastError = "تعذّر تشغيل مايك النظارة"
+            Trace.event(context, "voice: addSpeech failed " + added.errorOrNull().toString())
+            return@withLock null
+        }
+        val speech: Speech = added.getOrNull() ?: run {
+            lastError = "تعذّر تشغيل مايك النظارة"
+            Trace.event(context, "voice: speech null")
+            return@withLock null
+        }
+        val started = speech.start()
+        if (started.isFailure) {
+            lastError = "مايك النظارة لم يبدأ"
+            Trace.event(context, "voice: start failed " + started.errorOrNull().toString())
+            runCatching { speech.stop() }
+            return@withLock null
+        }
+        Trace.event(context, "voice: listening, locale=" + speech.locale.value)
+        val heard: TranscriptionResult? = withTimeoutOrNull(seconds * 1000L) {
+            speech.transcriptions
+                .onEach { line: TranscriptionResult? ->
+                    if (line != null && line.text.isNotBlank()) {
+                        Trace.event(
+                            context,
+                            "voice: heard \"" + line.text + "\" final=" + line.isFinal +
+                                " conf=" + line.confidence,
+                        )
+                    }
+                }
+                .first { line: TranscriptionResult? ->
+                    line != null && line.isFinal && line.text.isNotBlank()
+                }
+        }
+        runCatching { speech.stop() }
+        val details = runCatching { speech.errorDetails.value ?: "" }.getOrDefault("")
+        if (details.isNotBlank()) Trace.event(context, "voice: error details " + details)
+        if (heard == null) {
+            lastError = "ما سمعت شيئاً. قرّب النظارة وتكلّم بعد النغمة."
+            Trace.event(context, "voice: timeout after " + seconds + "s")
+            return@withLock null
+        }
+        Trace.event(context, "voice: final \"" + heard.text + "\" conf=" + heard.confidence)
+        heard.text.trim()
+    }
+
     /** Brings session, camera and stream up, and waits for a live stream before returning. */
     private suspend fun streaming(context: Context): Boolean {
         stream?.let { existing ->
             if (existing.state.value == StreamState.STREAMING) return true
         }
-        if (session == null) {
-            val created = Wearables.createSession(AutoDeviceSelector())
-            if (created.isFailure) {
-                lastError = "تعذّر الاتصال بالنظارة. تأكد أنها قريبة ومشغولة."
-                Trace.event(context, "glasses: session failed " + created.errorOrNull().toString())
-                return false
-            }
-            val opened = created.getOrNull()
-            if (opened == null) {
-                lastError = "تعذّر الاتصال بالنظارة"
-                Trace.event(context, "glasses: session null")
-                return false
-            }
-            session = opened
-            opened.start()
-            val started = withTimeoutOrNull(15_000L) {
-                opened.state.first { it == DeviceSessionState.STARTED }
-            }
-            if (started == null) {
-                lastError = "النظارة لم تتصل. شغّلها وقرّبها من الهاتف."
-                Trace.event(context, "glasses: session timeout, state=" + opened.state.value.name)
-                session = null
-                return false
-            }
-            Trace.event(context, "glasses: session started")
-        }
-        val active = session ?: return false
+        val active = ensureSession(context) ?: return false
         if (camera == null) {
             val added = active.addCamera(
                 StreamConfiguration(videoQuality = VideoQuality.MEDIUM, frameRate = 24),
@@ -259,7 +353,7 @@ object Glasses {
      * and the answer comes back as `permission_granted` = ALLOW_ONCE / ALLOW_ALWAYS. That is the
      * step OmniLens shows as "allow the camera", and the step 2.11.16 never asked for.
      */
-    fun cameraPermissionContract() = Wearables.RequestPermissionContract()
+    fun permissionContract() = Wearables.RequestPermissionContract()
 
     /** Asks the SDK whether the glasses camera is allowed right now, and writes the answer down. */
     suspend fun checkCamera(context: Context): Boolean {

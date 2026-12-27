@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 204
-        versionName = "2.11.17"
+        versionCode = 205
+        versionName = "2.11.18"
         ndk { abiFilters += listOf("arm64-v8a") }
         // Meta Wearables DAT in Developer Mode: app attestation is not used, so both values are
         // the literal 0. They are placeholders because the SDK reads them from the merged manifest.
@@ -98,6 +98,9 @@ dependencies {
     // hands back frames. Same description path, same on-device model; only the source changes.
     implementation("com.meta.wearable:mwdat-core:1.2.0")
     implementation("com.meta.wearable:mwdat-camera:1.2.0")
+    // The glasses transcribe speech themselves and hand back text, so a voice command needs no
+    // speech model on the phone and no microphone capture of our own.
+    implementation("com.meta.wearable:mwdat-speech:1.2.0")
 
     testImplementation("junit:junit:4.13.2")
 

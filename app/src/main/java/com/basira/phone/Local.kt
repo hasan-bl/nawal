@@ -98,6 +98,14 @@ object Local {
 
     // The model answers in English and the app translates.
     const val PROMPT_SHORT = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
+
+    /**
+     * The same frame, asked about instead of described: his search.
+     *
+     * One short sentence that says where the thing is, or that it is not in the picture - the
+     * answer he asked for when he said the search should be a question about the scene.
+     */
+    const val PROMPT_QUESTION = "\u0623\u0646\u062a \u062a\u0635\u0641 \u0635\u0648\u0631\u0629 \u0644\u0631\u062c\u0644 \u0623\u0639\u0645\u0649. \u0633\u0624\u0627\u0644\u0647: "
     const val PROMPT_DETAILED = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649 \u0641\u064a \u062c\u0645\u0644\u062a\u064a\u0646\u060c \u0648\u0627\u0630\u0643\u0631 \u0627\u0644\u062c\u0647\u0629."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
@@ -317,6 +325,7 @@ object Local {
         jpeg: ByteArray,
         retry: Boolean = false,
         screen: Boolean = false,
+        question: String = "",
         onSentence: suspend (String, Boolean) -> Unit = { _, _ -> },
     ): String {
         val current = load(context) ?: return ""
@@ -328,6 +337,8 @@ object Local {
         }
         val model = current(context)
         val prompt = when {
+            question.isNotBlank() -> PROMPT_QUESTION + question +
+                "\n\u0623\u062c\u0628 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0642\u0635\u064a\u0631\u0629. \u0625\u0646 \u0643\u0627\u0646 \u0627\u0644\u0634\u064a\u0621 \u0641\u064a \u0627\u0644\u0635\u0648\u0631\u0629 \u0642\u0644 \u0623\u064a\u0646 \u0647\u0648 \u0648\u0645\u0627 \u062d\u0648\u0644\u0647\u060c \u0648\u0625\u0646 \u0644\u0645 \u064a\u0643\u0646 \u0641\u064a\u0647\u0627 \u0642\u0644 \u0628\u0623\u0646\u0643 \u0644\u0627 \u062a\u0631\u0627\u0647."
             retry && screen -> PROMPT_SCREEN_RETRY
             retry -> model.promptRetry
             screen -> PROMPT_SCREEN
