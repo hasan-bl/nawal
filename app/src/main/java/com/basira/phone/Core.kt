@@ -909,14 +909,41 @@ object Speak {
      * and two voices saying the same thing is noise. The description, the screen share and the
      * continuous loop never come through here - they always use the app's own voice.
      */
+    /**
+     * The one view the app announces through.
+     *
+     * The app stays silent while a screen reader runs, and that was right: its own voice talked
+     * over the reader. But a press that changes a control and says nothing is a press that reads
+     * as a dead button - he pressed the description switch four times and concluded the switch
+     * was gone. So the line goes to the reader itself, in the reader's own voice, once per press.
+     */
+    private var uiView: java.lang.ref.WeakReference<android.view.View>? = null
+
+    fun attachUi(view: android.view.View) {
+        uiView = java.lang.ref.WeakReference(view)
+    }
+
+    /** One announcement, through the accessibility service. Never the app's own voice. */
+    fun announce(text: String) {
+        if (text.isBlank()) return
+        val view = uiView?.get() ?: return
+        runCatching { view.post { runCatching { view.announceForAccessibility(text) } } }
+    }
+
     fun ui(context: Context, text: String): Boolean {
-        if (readerActive(context)) return false
+        if (readerActive(context)) {
+            announce(text)
+            return false
+        }
         say(context, text)
         return true
     }
 
     fun uiNext(context: Context, text: String): Boolean {
-        if (readerActive(context)) return false
+        if (readerActive(context)) {
+            announce(text)
+            return false
+        }
         sayNext(context, text)
         return true
     }

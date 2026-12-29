@@ -25,6 +25,7 @@ object Sight {
         cloudFirst: Boolean = false,
         detailed: Boolean = false,
         screen: Boolean = false,
+        retry: Boolean = false,
         onAnswer: ((String, Boolean) -> Unit)? = null,
     ): String {
         // A screen gets two answers in one utterance: what is on it, then its text.
@@ -142,7 +143,7 @@ object Sight {
             }
         }
         val startedAt = System.currentTimeMillis()
-        var english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, screen = detailed) }
+        var english = withContext(Dispatchers.IO) { Local.describe(context, jpeg, retry = retry, screen = detailed) }
         Trace.event(
             context,
             "sight: model ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + english.length +

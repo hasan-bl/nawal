@@ -41,12 +41,13 @@ object Local {
         size = 363_085_824L,
         sha256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e",
         label = "\u0623\u062f\u0642 (500)",
-        prompt = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
+        prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words.",
+            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
-            "sentences: what it is, where it is, how far, and the details worth hearing.",
+            "sentences: what it is, where it is, how far, and the details worth hearing. " +
+            "Answer in Arabic only, in Arabic words.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
             "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
@@ -61,12 +62,13 @@ object Local {
         size = 416_989_184L,
         sha256 = "a9367581f4add81dfc3e95e46ad407a0f0050119f37ffb0321de62142cd92451",
         label = "\u0623\u0633\u0631\u0639 (450)",
-        prompt = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
+        prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words.",
+            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
-            "sentences: what it is, where it is, how far, and the details worth hearing.",
+            "sentences: what it is, where it is, how far, and the details worth hearing. " +
+            "Answer in Arabic only, in Arabic words.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
             "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
@@ -97,7 +99,7 @@ object Local {
     const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
 
     // The model answers in English and the app translates.
-    const val PROMPT_SHORT = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
+    const val PROMPT_SHORT = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
 
     /**
      * The same frame, asked about instead of described: his search.

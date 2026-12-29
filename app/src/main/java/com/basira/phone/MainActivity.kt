@@ -97,8 +97,8 @@ object A11y {
     fun report(context: android.content.Context) {
         Trace.event(
             context,
-            "a11y: silent=" + silenced.size + " live-regions=" + LIVE_REGIONS +
-                " readable=buttons+name-field only",
+            "a11y: silenced=" + silenced.size + " [" + silenced.take(10).joinToString(",") + "]" +
+                " live-regions=" + LIVE_REGIONS + " controls=every button carries its own name",
         )
     }
 }
@@ -403,6 +403,9 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Screen() {
         val context = LocalContext.current
+        // The reader's own voice, for the lines a press produces.
+        val rootView = androidx.compose.ui.platform.LocalView.current
+        LaunchedEffect(rootView) { Speak.attachUi(rootView) }
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
             val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }
@@ -588,6 +591,60 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.weight(1f).heightIn(min = 72.dp),
             ) { Text(if (running) "أوقف الوصف المستمر" else "صف باستمرار", fontSize = 24.sp) }
             }
+            // The mode belongs to both ways of describing, and it sits above the fold of both: he
+            // pressed it, heard nothing, and concluded the switch had gone.
+            Button(
+                onClick = {
+                    // Three states, one button: he asked for the mixed mode and still wants the
+                    // manual choice to exist when he does not trust the network.
+                    val next = when (Describe.mode(context)) {
+                        Describe.AUTO -> Describe.CLOUD
+                        Describe.CLOUD -> Describe.DEVICE
+                        else -> Describe.AUTO
+                    }
+                    Describe.setMode(context, next)
+                    localOn = next == Describe.DEVICE
+                    Local.setEnabled(context, next == Describe.DEVICE)
+                    Trace.event(context, "press: describe-mode " + next)
+                    var line = when (next) {
+                        Describe.CLOUD -> "الوصف من الإنترنت دائماً."
+                        Describe.DEVICE -> "الوصف على الجهاز دائماً، بلا إنترنت."
+                        else -> "الوصف تلقائي: من الإنترنت إن وُجد، وعلى الجهاز إن لم يوجد."
+                    }
+                    val modelReady = Local.ready(context)
+                    if (next != Describe.CLOUD && !modelReady) {
+                        line = line + " لكن نموذج الوصف غير منزّل بعد."
+                        screen = "downloads"
+                    }
+                    status = line
+                    Speak.ui(context, line)
+                    if (next != Describe.CLOUD && modelReady && !Translation.isReady(context)) {
+                        lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
+                    contentDescription = "طريقة الوصف: " + when (Describe.mode(context)) {
+                        Describe.CLOUD -> "من الإنترنت"
+                        Describe.DEVICE -> "على الجهاز"
+                        else -> "تلقائي"
+                    } + ". الخيارات: تلقائي، من الإنترنت، على الجهاز. اضغط للتبديل"
+                    stateDescription = when (Describe.mode(context)) {
+                        Describe.CLOUD -> "من الإنترنت"
+                        Describe.DEVICE -> "على الجهاز"
+                        else -> "تلقائي"
+                    }
+                },
+            ) {
+                Text(
+                    "طريقة الوصف: " + when (Describe.mode(context)) {
+                        Describe.CLOUD -> "من الإنترنت"
+                        Describe.DEVICE -> "على الجهاز"
+                        else -> "تلقائي"
+                    },
+                    fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -627,54 +684,6 @@ class MainActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            Button(
-                onClick = {
-                    // Three states, one button: he asked for the mixed mode and still wants the
-                    // manual choice to exist when he does not trust the network.
-                    val next = when (Describe.mode(context)) {
-                        Describe.AUTO -> Describe.CLOUD
-                        Describe.CLOUD -> Describe.DEVICE
-                        else -> Describe.AUTO
-                    }
-                    Describe.setMode(context, next)
-                    localOn = next == Describe.DEVICE
-                    Local.setEnabled(context, next == Describe.DEVICE)
-                    Trace.event(context, "press: describe-mode " + next)
-                    var line = when (next) {
-                        Describe.CLOUD -> "الوصف من الإنترنت دائماً."
-                        Describe.DEVICE -> "الوصف على الجهاز دائماً، بلا إنترنت."
-                        else -> "الوصف تلقائي: من الإنترنت إن وُجد، وعلى الجهاز إن لم يوجد."
-                    }
-                    val modelReady = Local.ready(context)
-                    if (next != Describe.CLOUD && !modelReady) {
-                        line = line + " لكن نموذج الوصف غير منزّل بعد."
-                        screen = "downloads"
-                    }
-                    status = line
-                    Speak.ui(context, line)
-                    if (next != Describe.CLOUD && modelReady && !Translation.isReady(context)) {
-                        lifecycleScope.launch { withContext(Dispatchers.IO) { Translation.prepare(context) } }
-                    }
-                },
-                modifier = Modifier.weight(1f).heightIn(min = 64.dp).semantics {
-                    contentDescription = "وصف الصورة: تلقائي أو من الإنترنت أو على الجهاز"
-                    stateDescription = when (Describe.mode(context)) {
-                        Describe.CLOUD -> "من الإنترنت"
-                        Describe.DEVICE -> "على الجهاز"
-                        else -> "تلقائي"
-                    }
-                },
-            ) {
-                Text(
-                    "الوصف: " + when (Describe.mode(context)) {
-                        Describe.CLOUD -> "من الإنترنت"
-                        Describe.DEVICE -> "على الجهاز"
-                        else -> "تلقائي"
-                    },
-                    fontSize = 18.sp,
-                    modifier = Modifier.clearAndSetSemantics { },
-                )
-            }
             Button(
                 onClick = {
                     val next = ScreenRepeat.next(ScreenRepeat.seconds(context))
@@ -2310,7 +2319,11 @@ class MainActivity : ComponentActivity() {
             Speak.sayTimed(this, prompt) { }
             delay(1400)
             val file = runCatching { shoot(imageCapture) }.getOrNull() ?: continue
-            val raw = withContext(Dispatchers.IO) { file.readBytes() }
+            val raw = withContext(Dispatchers.IO) { shotBytes(file) }
+            if (raw == null) {
+                Trace.event(this@MainActivity, "things: the frame vanished from the cache, taking another")
+                continue
+            }
             val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
             file.delete()
             val vector = withContext(Dispatchers.IO) { Things.embed(this@MainActivity, bytes) }
@@ -2816,7 +2829,22 @@ class MainActivity : ComponentActivity() {
         }
         frameCaptureMs = System.currentTimeMillis() - captureStartedAt
         Trace.mark(this, "capture: ms=" + frameCaptureMs)
-        val raw = withContext(Dispatchers.IO) { file.readBytes() }
+        var raw = withContext(Dispatchers.IO) { shotBytes(file) }
+        if (raw == null) {
+            // The system cleans the cache whenever it likes: a file that existed when the shutter
+            // closed can be gone when it is read. That is a missing frame, not a crash.
+            Trace.mark(this, "describe: the frame vanished from the cache, taking another")
+            val again = runCatching { shoot(imageCapture) }.getOrNull()
+            raw = again?.let { withContext(Dispatchers.IO) { shotBytes(it) } }
+            again?.delete()
+        }
+        if (raw == null) {
+            Trace.mark(this, "describe: no frame to read")
+            val line = "تعذّر قراءة الصورة. جرّب مرة ثانية."
+            status = line
+            Speak.ui(this, line)
+            return ""
+        }
         val edge = Photo.edge(this)
         frameEdge = edge
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
@@ -3624,8 +3652,14 @@ class MainActivity : ComponentActivity() {
                 status = "تعذّر التصوير"
                 return@withLock
             }
-            val raw = withContext(Dispatchers.IO) { file.readBytes() }
+            val raw = withContext(Dispatchers.IO) { shotBytes(file) }
             file.delete()
+            if (raw == null) {
+                val line = "تعذّر قراءة الصورة. جرّب مرة ثانية."
+                status = line
+                Speak.ui(this@MainActivity, line)
+                return@withLock
+            }
             val frame = withContext(vision) { Vision.analyse(this@MainActivity, raw) }
             frameFaces = frame.faces.size
             frameSidecarMs = frame.ms
@@ -3953,8 +3987,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The bytes of the frame just captured, or null when the cache no longer holds it.
+     *
+     * Every read of a cache file goes through here: the system may delete the file between the
+     * shutter and the read, and a missing file is a sentence to say, never a crash.
+     */
+    private fun shotBytes(file: File): ByteArray? =
+        runCatching { if (file.isFile) file.readBytes() else null }.getOrNull()
+
     private suspend fun shoot(imageCapture: ImageCapture): File = withContext(Dispatchers.IO) {
-        val file = File(cacheDir, "shot-" + System.currentTimeMillis() + ".jpg")
+        // Not cacheDir: the system cleans the cache between the shutter and the read, and that was
+        // a FileNotFoundException crash four times. A frame lives in the app's own files, under a
+        // folder swept of anything older than an hour.
+        val dir = File(filesDir, "shots").apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        runCatching { dir.listFiles()?.forEach { if (now - it.lastModified() > 3_600_000L) it.delete() } }
+        val file = File(dir, "shot-" + now + ".jpg")
         val output = ImageCapture.OutputFileOptions.Builder(file).build()
         var failure: Throwable? = null
         val latch = java.util.concurrent.CountDownLatch(1)

@@ -73,6 +73,9 @@ object Translation {
     fun isReady(context: Context): Boolean = modelReady || (client(context) != null && modelReady)
 
     suspend fun translate(context: Context, english: String): String? = withContext(Dispatchers.IO) {
+        // A sentence that is already Arabic needs no translator, and pushing Arabic through an
+        // English-to-Arabic engine turns a good sentence into a broken one.
+        if (isArabic(english)) return@withContext english
         val client = client(context)
         if (client == null) {
             lastError = "mlkit unavailable"
@@ -94,6 +97,14 @@ object Translation {
             "translate: mlkit ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + text.length,
         )
         text
+    }
+
+    /** Mostly Arabic letters: the sentence is already in his language. */
+    fun isArabic(text: String): Boolean {
+        val letters = text.count { it.isLetter() }
+        if (letters == 0) return false
+        val arabic = text.count { it in '\u0600'..'\u06FF' }
+        return arabic * 2 >= letters
     }
 
     /** One line for the log screen: whether the translator is usable on this phone. */

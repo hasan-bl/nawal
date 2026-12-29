@@ -54,6 +54,7 @@ class CameraLoopService : Service(), LifecycleOwner {
     /** When the loop last told him the glasses dropped, so it does not repeat it every frame. */
     private var lastGlassesLineAt = 0L
     private var lastDarkAt = 0L
+    private var lastShortAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -286,7 +287,7 @@ class CameraLoopService : Service(), LifecycleOwner {
             }
             return
         }
-        val line = runCatching { Sight.describe(this, bytes) }.getOrNull().orEmpty()
+        var line = runCatching { Sight.describe(this, bytes) }.getOrNull().orEmpty()
         Trace.event(
             this,
             "loop service: shot=" + shots + " source=" + source +
@@ -297,7 +298,20 @@ class CameraLoopService : Service(), LifecycleOwner {
         // A sentence of a few letters is not a description: it is a slip, and speaking it teaches
         // him to distrust the loop. The next frame is taken instead.
         if (line.trim().length < SHORT_LINE) {
+            // One more question before the silence: a single slip used to cost a whole frame of
+            // nothing, and he heard it as the loop stalling.
+            Trace.event(this, "loop service: answer too short, asking once more chars=" + line.trim().length)
+            line = runCatching { Sight.describe(this, bytes, retry = true) }.getOrNull().orEmpty()
+            Trace.event(this, "loop service: retry chars=" + line.trim().length)
+        }
+        if (line.trim().length < SHORT_LINE) {
+            // Two questions and still no sentence: say why, once a minute, instead of leaving him
+            // with a loop that has gone quiet for no reason he can hear.
             Trace.event(this, "loop service: answer too short, not spoken chars=" + line.trim().length)
+            if (System.currentTimeMillis() - lastShortAt > DARK_LINE_MS) {
+                lastShortAt = System.currentTimeMillis()
+                Speak.sayTimed(this, "ما قدرت أصف هذه اللقطة. ثبّت الهاتف أو قرّب أكثر.") { }
+            }
             return
         }
         Speak.sayTimed(this, line) { }

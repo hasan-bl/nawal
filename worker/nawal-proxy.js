@@ -659,7 +659,9 @@ async function serveReport(request, env) {
     path,
     kind,
     clip(body.message, 4000),
-    clip(body.rawExcerpt, 160),
+    // A crash is the one report that has to arrive whole: 160 characters cut a stack in the
+    // middle and the cause is lost. Traces stay short.
+    clip(body.rawExcerpt, kind === "crash" ? 8000 : 160),
     new Date().toISOString(),
   ).run();
   return json(

@@ -110,7 +110,9 @@ object Crash {
                 put("model", "SMOL")
                 put("path", "crash")
                 put("kind", "crash")
-                put("message", first.take(300))
+                // rawExcerpt is clipped to 160 characters by the worker, which cuts a stack in
+                // the middle. message has room for four thousand, so the crash goes there whole.
+                put("message", block.take(4000))
                 put("rawExcerpt", block.take(MAX_CHARS))
             }.toString().toRequestBody(JSON)
             val request = Request.Builder()
