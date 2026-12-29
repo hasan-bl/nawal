@@ -44,15 +44,12 @@ object Local {
         prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words. " +
-            "Describe only what is clearly visible: never guess, never name a person unless a " +
-            "person is clearly in the picture, and if the picture is unclear say so in one short " +
-            "Arabic sentence.",
+            "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
+            "visible; never guess; never name a person without a visible face.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
-            "Answer in Arabic only, in Arabic words. Describe only what is clearly visible: " +
-            "never guess, never name a person unless a person is clearly in the picture, and if " +
-            "the picture is unclear say so in one short Arabic sentence.",
+            "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
+            "person without a visible face.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
             "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
@@ -70,15 +67,12 @@ object Local {
         prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words. " +
-            "Describe only what is clearly visible: never guess, never name a person unless a " +
-            "person is clearly in the picture, and if the picture is unclear say so in one short " +
-            "Arabic sentence.",
+            "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
+            "visible; never guess; never name a person without a visible face.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
-            "Answer in Arabic only, in Arabic words. Describe only what is clearly visible: " +
-            "never guess, never name a person unless a person is clearly in the picture, and if " +
-            "the picture is unclear say so in one short Arabic sentence.",
+            "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
+            "person without a visible face.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
             "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
@@ -109,8 +103,8 @@ object Local {
     const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
 
     // The model answers in English and the app translates.
-    const val PROMPT_SHORT = "أجب بالعربية فقط. صف ما في الصورة فقط، بلا تخمين. " +
-        "لا تذكر أشخاصاً إلا إذا كانوا ظاهرين بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
+    const val PROMPT_SHORT = "بالعربية فقط. صف الظاهر فقط، بلا تخمين، ولا تذكر شخصاً بلا وجه ظاهر. " +
+        "إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
 
     /**
      * The same frame, asked about instead of described: his search.
@@ -297,16 +291,27 @@ object Local {
         engine?.let { if (loadedPath == path) return it }
         engine?.let { runCatching { it.close() } }
         engine = null
-        // GPU first, then the phone's NPU (LiteRT-LM 0.21 exposes it; only some chips have a
-        // delegate for it), then the CPU. Each one that fails leaves its reason behind.
-        val order = when (backendChoice(context)) {
-            "cpu" -> listOf(Backend.CPU())
-            "gpu" -> listOf(Backend.GPU(), Backend.CPU())
+        // The question is asked once per phone, not once per frame, and the answer is kept: a
+        // backend that failed is not asked again on the next launch, because the cost of asking
+        // is a load that ends in the same place.
+        val resolved = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+            .getString("backend_resolved", null)
+        val order = when {
+            backendChoice(context) == "cpu" -> listOf(Backend.CPU())
+            backendChoice(context) == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
+            resolved == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
+            resolved == "cpu" -> listOf(Backend.CPU())
             else -> listOf(Backend.GPU(), Backend.NPU(), Backend.CPU())
         }
         backendErrors = ""
+        Trace.event(
+            context,
+            "model: choice=" + backendChoice(context) + " resolved=" + (resolved ?: "none") +
+                " order=" + order.joinToString(",") { it.name },
+        )
         for (backend in order) {
             var why = ""
+            val attemptAt = System.currentTimeMillis()
             val built = runCatching {
                 Trace.mark(context, "model: loading on " + backend.name)
                 val created = Engine(
@@ -327,10 +332,17 @@ object Local {
                 engine = built
                 loadedPath = path
                 backendUsed = backend.name.lowercase()
-                Trace.event(context, "model: loaded on " + backend.name)
+                context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit()
+                    .putString("backend_resolved", backendUsed).apply()
+                Trace.event(
+                    context,
+                    "model: loaded on " + backend.name + " took=" +
+                        (System.currentTimeMillis() - attemptAt) + "ms why=" + backendErrors,
+                )
                 return built
             }
-            backendErrors = (backendErrors + backend.name + ": " + why + " | ").take(400)
+            backendErrors = (backendErrors + backend.name + "(" +
+                (System.currentTimeMillis() - attemptAt) + "ms): " + why + " | ").take(400)
             Trace.event(context, "model: " + backend.name + " failed " + why.take(200))
         }
         return null

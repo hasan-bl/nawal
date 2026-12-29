@@ -466,6 +466,44 @@ object Arabic {
      * The Arabic sentence as he should hear it: meta-prefixes and colon labels cut off, dangling
      * connectors dropped, stray punctuation trimmed.
      */
+    /**
+     * A small model repeats itself: "ملابس مختيفة، وملابس مختيفة على الأريكة".
+     *
+     * A word or a pair of words twice in a row says nothing the first time did not, and hearing it
+     * read out is how a description stops sounding like a person. Compared without punctuation,
+     * because the repeat arrives with a comma in front of it.
+     */
+    fun collapseRepeats(input: String): String {
+        val words = input.split(Regex("\\s+")).filter { it.isNotBlank() }.toMutableList()
+        if (words.size < 3) return input
+        fun bare(word: String) = word.trim(*ARABIC_PUNCT.toCharArray())
+        var guard = 0
+        var changed = true
+        while (changed && guard++ < 5) {
+            changed = false
+            var i = 0
+            while (i + 3 < words.size) {
+                if (bare(words[i]) == bare(words[i + 2]) && bare(words[i + 1]) == bare(words[i + 3])) {
+                    words.removeAt(i + 3)
+                    words.removeAt(i + 2)
+                    changed = true
+                } else {
+                    i++
+                }
+            }
+            i = 1
+            while (i < words.size) {
+                if (bare(words[i]) == bare(words[i - 1])) {
+                    words.removeAt(i)
+                    changed = true
+                } else {
+                    i++
+                }
+            }
+        }
+        return words.joinToString(" ")
+    }
+
     fun cleanArabic(text: String): String {
         var working = text.trim()
         if (working.isEmpty()) return ""
@@ -489,6 +527,7 @@ object Arabic {
             working = working.replace(Regex("\\s+"), " ")
             if (working == before) break
         }
+        working = collapseRepeats(working)
         working = working.trim().trimEnd(*ARABIC_PUNCT.toCharArray())
         return working.trim()
     }
