@@ -2839,12 +2839,18 @@ class MainActivity : ComponentActivity() {
         val brightness = Photo.meanLuminance(bytes)
         val detail = Photo.detail(bytes)
         Trace.mark(this, "photo: luminance=" + brightness + " detail=" + detail)
-        if (brightness < 22 || detail < 3) {
+        // A frame with almost nothing in it makes a small model invent: a plain wall came back as
+        // a man in a red jacket. A frame far smaller than its size allows is not described at all.
+        val tooSmall = bytes.size < edge * 20
+        if (brightness < 22 || detail < 3 || tooSmall) {
             frameStage = "frame"
-            frameError = "luminance=" + brightness + " detail=" + detail
+            frameError = "luminance=" + brightness + " detail=" + detail + " bytes=" + bytes.size
             reportFrame()
-            status = if (brightness < 22) "المكان مظلم جداً. وجّه الكاميرا نحو ضوء أو شغّل الفلاش."
-            else "الصورة غير واضحة. ثبّت الهاتف لحظة ثم أعد المحاولة."
+            status = when {
+                brightness < 22 -> "المكان مظلم جداً. وجّه الكاميرا نحو ضوء أو شغّل الفلاش."
+                tooSmall -> "الصورة غير واضحة. قرّب الكاميرا أو ثبّت الهاتف ثم أعد المحاولة."
+                else -> "الصورة غير واضحة. ثبّت الهاتف لحظة ثم أعد المحاولة."
+            }
             spoken = status
             return ""
         }

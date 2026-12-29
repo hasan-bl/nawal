@@ -59,6 +59,15 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var noFrameTicks = 0
     /** The last sentence spoken by the loop: the same one twice in a row is a fault, not news. */
     private var lastLine = ""
+    private var lastLineAt = 0L
+
+    /** How much two sentences share, word for word. */
+    private fun overlap(a: String, b: String): Float {
+        val first = a.split(' ').filter { it.length > 2 }.toSet()
+        val second = b.split(' ').filter { it.length > 2 }.toSet()
+        if (first.isEmpty() || second.isEmpty()) return 1f
+        return (first intersect second).size.toFloat() / minOf(first.size, second.size)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -324,6 +333,19 @@ class CameraLoopService : Service(), LifecycleOwner {
             )
             return
         }
+        // A frame with almost nothing in it makes a small model invent. Not described at all.
+        if (bytes.size < Photo.edge(this) * 20) {
+            Trace.event(
+                this,
+                "loop service: frame too small bytes=" + bytes.size + " edge=" + Photo.edge(this) +
+                    " sent=none shot=" + shots,
+            )
+            if (System.currentTimeMillis() - lastDarkAt > DARK_LINE_MS) {
+                lastDarkAt = System.currentTimeMillis()
+                Speak.sayTimed(this, "الصورة غير واضحة. قرّب الكاميرا أو ثبّت الهاتف.") { }
+            }
+            return
+        }
         if (luminance < 22 || detail < 3) {
             // A dark frame is not described and not sent: the answer would be invented. He is told
             // once a minute, not on every frame, or the loop turns into a voice in the dark.
@@ -346,6 +368,19 @@ class CameraLoopService : Service(), LifecycleOwner {
                 " ms=" + (System.currentTimeMillis() - startedAt) +
                 " bytes=" + bytes.size + " code=" + Net.lastCode + " chars=" + line.length,
         )
+        // Two sentences seconds apart that share almost no words describe one scene two ways, and
+        // the second is the model guessing. The first stands; the second is not spoken.
+        if (line.isNotBlank() && lastLine.isNotBlank() &&
+            System.currentTimeMillis() - lastLineAt < CONTRADICTION_MS &&
+            overlap(line, lastLine) < 0.25f
+        ) {
+            Trace.event(
+                this,
+                "loop service: contradiction inside " + CONTRADICTION_MS + "ms, not spoken head=" +
+                    line.take(60),
+            )
+            return
+        }
         if (line.isNotBlank() && line.trim() == lastLine.trim()) {
             // The same sentence twice in a row means the picture did not change, and reading it
             // again sounds like the app is stuck on one image.
@@ -353,6 +388,7 @@ class CameraLoopService : Service(), LifecycleOwner {
             return
         }
         lastLine = line
+        lastLineAt = System.currentTimeMillis()
         // A sentence of a few letters is not a description: it is a slip, and speaking it teaches
         // him to distrust the loop. The next frame is taken instead.
         if (line.trim().length < SHORT_LINE) {
@@ -399,6 +435,7 @@ class CameraLoopService : Service(), LifecycleOwner {
         /** How often the dark-frame line may be said: once a minute at most. */
         private const val DARK_LINE_MS = 60_000L
         private const val NO_FRAME_LINE_MS = 60_000L
+        private const val CONTRADICTION_MS = 8_000L
 
         /** How often the loop may say the glasses dropped: once every half minute. */
         private const val GLASSES_LINE_MS = 30_000L

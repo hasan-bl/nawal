@@ -39,7 +39,9 @@ object Trace {
     fun event(context: Context, step: String) {
         val line = ((System.currentTimeMillis() - startedAt) / 1000).toString() + "s " + step
         runCatching { appendLocal(context, line) }
-        pending.add(line.take(160))
+        // Long enough for a whole sentence plus the step before it: the sentence is what a
+        // description is judged by.
+        pending.add(line.take(400))
         startTimer(context)
         runCatching { executor.execute { flush(context) } }
     }

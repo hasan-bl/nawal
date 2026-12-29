@@ -44,10 +44,15 @@ object Local {
         prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words.",
+            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words. " +
+            "Describe only what is clearly visible: never guess, never name a person unless a " +
+            "person is clearly in the picture, and if the picture is unclear say so in one short " +
+            "Arabic sentence.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
-            "Answer in Arabic only, in Arabic words.",
+            "Answer in Arabic only, in Arabic words. Describe only what is clearly visible: " +
+            "never guess, never name a person unless a person is clearly in the picture, and if " +
+            "the picture is unclear say so in one short Arabic sentence.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
             "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
@@ -65,10 +70,15 @@ object Local {
         prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words.",
+            "and where it is. Plain everyday words. Answer in Arabic only, in Arabic words. " +
+            "Describe only what is clearly visible: never guess, never name a person unless a " +
+            "person is clearly in the picture, and if the picture is unclear say so in one short " +
+            "Arabic sentence.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
-            "Answer in Arabic only, in Arabic words.",
+            "Answer in Arabic only, in Arabic words. Describe only what is clearly visible: " +
+            "never guess, never name a person unless a person is clearly in the picture, and if " +
+            "the picture is unclear say so in one short Arabic sentence.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
             "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
@@ -99,7 +109,8 @@ object Local {
     const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
 
     // The model answers in English and the app translates.
-    const val PROMPT_SHORT = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649."
+    const val PROMPT_SHORT = "أجب بالعربية فقط. صف ما في الصورة فقط، بلا تخمين. " +
+        "لا تذكر أشخاصاً إلا إذا كانوا ظاهرين بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
 
     /**
      * The same frame, asked about instead of described: his search.
@@ -108,7 +119,8 @@ object Local {
      * answer he asked for when he said the search should be a question about the scene.
      */
     const val PROMPT_QUESTION = "\u0623\u0646\u062a \u062a\u0635\u0641 \u0635\u0648\u0631\u0629 \u0644\u0631\u062c\u0644 \u0623\u0639\u0645\u0649. \u0633\u0624\u0627\u0644\u0647: "
-    const val PROMPT_DETAILED = "\u0635\u0641 \u0645\u0627 \u062a\u0631\u0649 \u0641\u064a \u062c\u0645\u0644\u062a\u064a\u0646\u060c \u0648\u0627\u0630\u0643\u0631 \u0627\u0644\u062c\u0647\u0629."
+    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف ما في الصورة في جملتين، واذكر الجهة. " +
+        "لا تخمّن، ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
     fun detailed(context: android.content.Context): Boolean =
