@@ -102,7 +102,7 @@ object Sight {
                 Describe.cloudAnswered()
                 Trace.event(
                     context,
-                    "sight: cloud code=" + Net.lastCode + " len=" + cloud.length + " head=" + cloud.take(60),
+                    "sight: cloud code=" + Net.lastCode + " len=" + cloud.length + " head=" + cloud.take(160),
                 )
                 val clean = Arabic.cleanArabic(Arabic.arabize(cloud.trim()))
                 val reason = if (screen) Arabic.screenRejectReason(clean) else Arabic.cameraRejectReason(clean)
@@ -147,7 +147,7 @@ object Sight {
         Trace.event(
             context,
             "sight: model ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + english.length +
-                " head=" + english.take(60),
+                " head=" + english.take(160),
         )
         if (detailed && Arabic.refusal(Arabic.cleanEnglish(Arabic.stripNoise(english)))) {
             // The model refused: ask the plainest question once before giving up on it.
@@ -155,7 +155,7 @@ object Sight {
             english = withContext(Dispatchers.IO) {
                 Local.describe(context, jpeg, retry = true, screen = true)
             }
-            Trace.event(context, "sight: model retry chars=" + english.length + " head=" + english.take(60))
+            Trace.event(context, "sight: model retry chars=" + english.length + " head=" + english.take(160))
         }
         // A screen is described in full: every element, every number, in order. Only a camera
         // frame is cut to one sentence.

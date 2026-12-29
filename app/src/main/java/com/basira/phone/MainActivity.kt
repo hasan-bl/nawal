@@ -84,21 +84,23 @@ import kotlinx.coroutines.withContext
  * The list below is a code audit, not a runtime measurement: it is what the trace line counts.
  */
 object A11y {
-    val silenced = listOf(
-        "main.status", "main.spoken",
-        "update.title", "update.status",
-        "downloads.title", "downloads.status", "downloads.bar", "downloads.percent",
-        "voice.title", "voice.status", "voice.heading",
-        "log.title", "log.status", "log.translation",
-        "people.status", "people.hint", "people.empty",
+    /** Every control that carries its own name. An inventory, not a dump of the live tree. */
+    val readable = listOf(
+        "main.describe", "main.continuous", "main.mode", "main.read", "main.listen-again",
+        "main.screen-repeat", "main.know", "main.quota", "main.torch", "main.settings",
+        "main.source",
     )
+
+    /** Only pictures: the camera surfaces have nothing to say. */
+    val silenced = listOf("main.preview", "people.preview")
     const val LIVE_REGIONS = 0
 
     fun report(context: android.content.Context) {
         Trace.event(
             context,
-            "a11y: silenced=" + silenced.size + " [" + silenced.take(10).joinToString(",") + "]" +
-                " live-regions=" + LIVE_REGIONS + " controls=every button carries its own name",
+            "a11y: readable=" + readable.size + " [" + readable.joinToString(",") + "]" +
+                " silenced=" + silenced.size + " [" + silenced.joinToString(",") + "]" +
+                " live-regions=" + LIVE_REGIONS + " hide=none",
         )
     }
 }
@@ -229,8 +231,14 @@ class MainActivity : ComponentActivity() {
      */
     private var hideTexts by mutableStateOf(false)
 
-    /** A line the app shows or speaks for itself: out of the accessibility tree when he asks. */
-    private fun Modifier.silent(): Modifier = if (hideTexts) clearAndSetSemantics { } else this
+    /**
+     * Nothing the app writes is hidden from the reader any more.
+     *
+     * There was a switch for it, and with it on the app went quiet about itself: he heard the
+     * buttons and nothing else, and said the app does not speak. The lines stay in the tree, and
+     * only a picture (the camera surface) is decorative enough to keep out of it.
+     */
+    private fun Modifier.silent(): Modifier = this
 
     private var pendingDescribe = false
     private var pendingLoop = false
@@ -405,6 +413,15 @@ class MainActivity : ComponentActivity() {
         val context = LocalContext.current
         // The reader's own voice, for the lines a press produces.
         val rootView = androidx.compose.ui.platform.LocalView.current
+        // The state on screen is the state of the loop that exists, not a second copy of it.
+        LaunchedEffect(screen) {
+            val serviceRunning = CameraLoopService.instance != null
+            if (serviceRunning != running) {
+                running = serviceRunning
+                loopRunning = serviceRunning
+                Trace.event(context, "loop: screen state from service running=" + serviceRunning)
+            }
+        }
         LaunchedEffect(rootView) { Speak.attachUi(rootView) }
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
@@ -453,7 +470,7 @@ class MainActivity : ComponentActivity() {
             val prefs = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
             hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
                 .getBoolean("a11y_hide_texts", false)
-            Trace.event(context, "a11y: hide=" + (if (hideTexts) "on" else "off") + " silent=" + A11y.silenced.size)
+            A11y.report(context)
             // An engine he uninstalled leaves its package name behind, and the app is then silent.
             // Check once at startup and fix it instead of waiting for him to notice.
             lifecycleScope.launch {
@@ -549,9 +566,6 @@ class MainActivity : ComponentActivity() {
                 color = Color.White,
                 fontSize = 18.sp,
                 maxLines = 2,
-                // Visual only: while a screen reader runs it announced this line during screen
-                // sharing, over what he was listening for.
-                modifier = Modifier.clearAndSetSemantics { },
             )
             // No live region anywhere in this app. The description is spoken by our own TTS and
             // nothing else is announced by itself: his screen reader reads a line only when he
@@ -1957,38 +1971,6 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
-                    val on = !hideTexts
-                    hideTexts = on
-                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-                        .edit().putBoolean("a11y_hide_texts", on).apply()
-                    Trace.event(context, "press: hide-texts " + on)
-                    val line = if (on) {
-                        "إخفاء النصوص عن قارئ الشاشة: مفتوح. جيشو لن يقرأ نصوص التطبيق."
-                    } else {
-                        "إخفاء النصوص عن قارئ الشاشة: مقفول. جيشو يقرأ نصوص التطبيق مع الأزرار."
-                    }
-                    status = line
-                    refresh++
-                    Speak.ui(context, line)
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics {
-                    contentDescription = "إخفاء النصوص عن قارئ الشاشة"
-                    stateDescription = if (hideTexts) "مفتوح" else "مقفول"
-                },
-            ) {
-                Text(
-                    "إخفاء النصوص عن قارئ الشاشة: " + (if (hideTexts) "مفتوح" else "مقفول"),
-                    fontSize = 18.sp,
-                )
-            }
-            Text(
-                text = "مقفول: جيشو يقرأ الحالة والوصف مع الأزرار. مفتوح: الأزرار فقط.",
-                color = Color.White,
-                fontSize = 16.sp,
-                modifier = Modifier.silent(),
-            )
-            Button(
-                onClick = {
                     Trace.event(context, "press: voice-test")
                     Speak.ui(context, "هذا اختبار للصوت. أمامك قماش أسود ونقوش ذهبية.")
                 },
@@ -3192,6 +3174,18 @@ class MainActivity : ComponentActivity() {
 
     /** Continuous description: one frame at a time, at his chosen rate, skipping rather than queueing. */
     private fun startLoop(glasses: Boolean = false) {
+        // One loop, whichever button started it. The service and this screen used to run a loop
+        // each, so a stop from here left the service describing and a start here began a second
+        // one beside it.
+        if (CameraLoopService.instance != null) {
+            running = true
+            loopRunning = true
+            Trace.event(this, "loop: start ignored, the service is already describing")
+            val line = "الوصف المستمر شغّال أصلاً. أوقفه من الزر نفسه أو بمفتاح الصوت."
+            status = line
+            Speak.ui(this, line)
+            return
+        }
         loopGlassesOverride = glasses
         Trace.event(this, "loop: source=" + (if (glassesSource()) "glasses" else "phone") + " forced=" + glasses)
         if (!glassesSource() && capture == null) {
@@ -3266,6 +3260,11 @@ class MainActivity : ComponentActivity() {
         loopRunning = false
         loop?.cancel()
         loop = null
+        // The service keeps its own loop: a stop that leaves it running is not a stop.
+        if (CameraLoopService.instance != null) {
+            Trace.event(this, "loop: stopping the background service too")
+            runCatching { stopService(android.content.Intent(this, CameraLoopService::class.java)) }
+        }
         // Stopping means silence: the sentence being spoken belongs to the loop that just ended.
         Speak.stopSpeaking(this)
         Trace.mark(this, "loop: stop was=" + was)

@@ -55,6 +55,10 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var lastGlassesLineAt = 0L
     private var lastDarkAt = 0L
     private var lastShortAt = 0L
+    private var lastNoFrameAt = 0L
+    private var noFrameTicks = 0
+    /** The last sentence spoken by the loop: the same one twice in a row is a fault, not news. */
+    private var lastLine = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -153,6 +157,35 @@ class CameraLoopService : Service(), LifecycleOwner {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    /** CameraX's own names for the numbers that reach the trace. */
+    private fun captureErrorName(code: Int): String = when (code) {
+        ImageCapture.ERROR_FILE_IO -> "FILE_IO"
+        ImageCapture.ERROR_CAPTURE_FAILED -> "CAPTURE_FAILED"
+        ImageCapture.ERROR_CAMERA_CLOSED -> "CAMERA_CLOSED"
+        ImageCapture.ERROR_INVALID_CAMERA -> "INVALID_CAMERA"
+        else -> "UNKNOWN"
+    }
+
+    /** A fresh session: the old use case is unbound, and a new one is bound and kept. */
+    private suspend fun rebindCamera(): Boolean = withContext(Dispatchers.Main) {
+        val provider = runCatching { ProcessCameraProvider.getInstance(this@CameraLoopService).get() }.getOrNull()
+            ?: return@withContext false
+        val fresh = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+        val bound = runCatching {
+            provider.unbindAll()
+            provider.bindToLifecycle(this@CameraLoopService, CameraSelector.DEFAULT_BACK_CAMERA, fresh)
+        }
+        if (bound.isFailure) {
+            Trace.event(this@CameraLoopService, "loop service: rebind failed " + bound.exceptionOrNull()?.javaClass?.simpleName)
+            false
+        } else {
+            capture = fresh
+            true
+        }
+    }
+
     /** True when this run takes its frames from the glasses. */
     private fun glassesSource(): Boolean =
         forcedGlasses || (GlassesPrefs.enabled(this) && Glasses.registered())
@@ -169,7 +202,10 @@ class CameraLoopService : Service(), LifecycleOwner {
                 // Too hot: no frame is taken at all, because the camera is the heat. The loop
                 // keeps ticking so it can notice the phone cooling down again.
                 if (!heat.heatSkip()) shoot(heat)
-                delay(interval * 1000L)
+                // A camera that is not answering does not answer faster when asked every six
+                // seconds: back off, up to eight times the interval, and try again.
+                val factor = if (noFrameTicks > 0) minOf(1 shl minOf(noFrameTicks, 3), 8) else 1
+                delay(interval * 1000L * factor)
             }
         }
     }
@@ -181,13 +217,21 @@ class CameraLoopService : Service(), LifecycleOwner {
         val source = if (onGlasses) "glasses" else "phone"
         val raw = if (onGlasses) glassesFrame() else cameraFrame()
         if (raw == null || raw.isEmpty()) {
+            noFrameTicks++
             Trace.event(
                 this,
                 "loop service: no frame source=" + source + " ms=" +
-                    (System.currentTimeMillis() - startedAt),
+                    (System.currentTimeMillis() - startedAt) + " ticks=" + noFrameTicks,
             )
+            // Two frames in a row and there is nothing to describe: say so once a minute instead
+            // of leaving him with a loop that is running and silent.
+            if (noFrameTicks >= 2 && System.currentTimeMillis() - lastNoFrameAt > NO_FRAME_LINE_MS) {
+                lastNoFrameAt = System.currentTimeMillis()
+                Speak.sayTimed(this, "ما وصلت صورة من الكاميرا. جاري إعادة المحاولة.") { }
+            }
             return
         }
+        noFrameTicks = 0
         shots++
         val edge = Photo.edge(this)
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
@@ -215,7 +259,9 @@ class CameraLoopService : Service(), LifecycleOwner {
                         override fun onError(exception: ImageCaptureException) {
                             Trace.event(
                                 this@CameraLoopService,
-                                "loop service: capture error " + exception.imageCaptureError,
+                                "loop service: capture error " + exception.imageCaptureError +
+                                    " (" + captureErrorName(exception.imageCaptureError) + ") " +
+                                    (exception.message ?: "").take(80),
                             )
                             latch.countDown()
                         }
@@ -228,6 +274,11 @@ class CameraLoopService : Service(), LifecycleOwner {
         if (!taken || !file.isFile) {
             file.delete()
             Trace.event(this, "loop service: camera gave no frame")
+            // ERROR_INVALID_CAMERA means the use case is bound to a camera that no longer exists:
+            // asking the same dead session again can never work. Reopen it instead.
+            if (noFrameTicks >= 1 && rebindCamera()) {
+                Trace.event(this, "loop service: camera reopened")
+            }
             return null
         }
         val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrDefault(ByteArray(0)) }
@@ -295,6 +346,13 @@ class CameraLoopService : Service(), LifecycleOwner {
                 " ms=" + (System.currentTimeMillis() - startedAt) +
                 " bytes=" + bytes.size + " code=" + Net.lastCode + " chars=" + line.length,
         )
+        if (line.isNotBlank() && line.trim() == lastLine.trim()) {
+            // The same sentence twice in a row means the picture did not change, and reading it
+            // again sounds like the app is stuck on one image.
+            Trace.event(this, "loop service: same description twice, not spoken")
+            return
+        }
+        lastLine = line
         // A sentence of a few letters is not a description: it is a slip, and speaking it teaches
         // him to distrust the loop. The next frame is taken instead.
         if (line.trim().length < SHORT_LINE) {
@@ -340,6 +398,7 @@ class CameraLoopService : Service(), LifecycleOwner {
 
         /** How often the dark-frame line may be said: once a minute at most. */
         private const val DARK_LINE_MS = 60_000L
+        private const val NO_FRAME_LINE_MS = 60_000L
 
         /** How often the loop may say the glasses dropped: once every half minute. */
         private const val GLASSES_LINE_MS = 30_000L
