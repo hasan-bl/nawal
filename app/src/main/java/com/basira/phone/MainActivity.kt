@@ -424,6 +424,12 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(rootView) { Speak.attachUi(rootView) }
         LaunchedEffect(Unit) { Photo.migrateDefault512(context) }
+        // One question per launch, once: does this phone have Gemini Nano at all?
+        LaunchedEffect(Unit) {
+            delay(4000)
+            val line = Nano.check(context)
+            Speak.sayTimed(context, line) { }
+        }
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
             val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }
@@ -1498,6 +1504,23 @@ class MainActivity : ComponentActivity() {
                 color = Color.White,
                 fontSize = 18.sp,
                 modifier = Modifier.semantics { contentDescription = ramLine },
+            )
+            Button(
+                onClick = {
+                    Trace.event(context, "press: nano-check")
+                    lifecycleScope.launch {
+                        val line = Nano.check(context)
+                        status = line
+                        Speak.ui(context, line)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+            ) { Text("فحص Gemini Nano", fontSize = 18.sp) }
+            Text(
+                text = Nano.status,
+                color = Color.White,
+                fontSize = 18.sp,
+                modifier = Modifier.silent(),
             )
             Button(
                 onClick = {
@@ -3166,7 +3189,8 @@ class MainActivity : ComponentActivity() {
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
                 " edge=" + frameEdge +
-                " backend=" + Local.backendUsed + " model=" + Local.current(this).id +
+                " backend=" + Local.backendUsed + " why=" + Local.backendErrors.take(200) +
+                " model=" + Local.current(this).id +
                 " tts=" + ttsUsed +
                 " stream=" + Speak.stream(this) + " interval=" + intervalSec + " rate=" + Speak.rate(this) +
                 " volume=" + Speak.volume(this) +

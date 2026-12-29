@@ -270,6 +270,11 @@ object Local {
     var backendUsed: String = ""
         private set
 
+    /** Why the faster backends refused, in full: the number he needs is the reason, not the name. */
+    @Volatile
+    var backendErrors: String = ""
+        private set
+
     /** "auto", "gpu" or "cpu": what he chose, or what the phone managed. */
     fun backendChoice(context: Context): String =
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("backend", "auto") ?: "auto"
@@ -292,11 +297,14 @@ object Local {
         engine?.let { if (loadedPath == path) return it }
         engine?.let { runCatching { it.close() } }
         engine = null
+        // GPU first, then the phone's NPU (LiteRT-LM 0.21 exposes it; only some chips have a
+        // delegate for it), then the CPU. Each one that fails leaves its reason behind.
         val order = when (backendChoice(context)) {
             "cpu" -> listOf(Backend.CPU())
-            "gpu" -> listOf(Backend.GPU())
-            else -> listOf(Backend.GPU(), Backend.CPU())
+            "gpu" -> listOf(Backend.GPU(), Backend.CPU())
+            else -> listOf(Backend.GPU(), Backend.NPU(), Backend.CPU())
         }
+        backendErrors = ""
         for (backend in order) {
             var why = ""
             val built = runCatching {
@@ -322,7 +330,8 @@ object Local {
                 Trace.event(context, "model: loaded on " + backend.name)
                 return built
             }
-            Trace.event(context, "model: " + backend.name + " failed " + why)
+            backendErrors = (backendErrors + backend.name + ": " + why + " | ").take(400)
+            Trace.event(context, "model: " + backend.name + " failed " + why.take(200))
         }
         return null
     }
