@@ -36,7 +36,17 @@ object Voice {
     const val DEFAULT_GAIN = 100
 
     /** Above this, the wait is worse than the level: speak directly instead. */
-    private const val SYNTHESIS_BUDGET_MS = 400L
+    /** Waiting for the engine to come up. Not a synthesis budget: that one is per sentence. */
+    private const val ENGINE_READY_MS = 1500L
+
+    /**
+     * How long one sentence may take to synthesise.
+     *
+     * It was a flat 400 ms for everything, and a sentence that took longer was reported as "slow
+     * or empty" and re-spoken by the phone's own engine: a fallback on almost every frame. The
+     * budget now grows with the sentence, and a sentence gets one retry before any fallback.
+     */
+    private fun budgetFor(text: String): Long = (900L + 35L * text.length).coerceIn(900L, 6000L)
 
     fun gain(context: Context): Int =
         prefs(context).getInt(KEY_GAIN, DEFAULT_GAIN).coerceIn(MIN_GAIN, MAX_GAIN)
@@ -158,28 +168,41 @@ object Voice {
             fallback(context, text, "no engine")
             return
         }
-        if (!engineReady.await(SYNTHESIS_BUDGET_MS, TimeUnit.MILLISECONDS)) {
+        if (!engineReady.await(ENGINE_READY_MS, TimeUnit.MILLISECONDS)) {
             fallback(context, text, "engine not ready")
             return
         }
         val file = File(context.cacheDir, "say-" + System.nanoTime() + ".wav")
-        val id = "nawal-own-" + lines.incrementAndGet()
-        val latch = CountDownLatch(1)
-        done[id] = latch
-        runCatching { instance.setSpeechRate(Speak.rate(context)) }
-        val queued = runCatching {
-            instance.synthesizeToFile(text, android.os.Bundle(), file, id)
-        }.getOrDefault(TextToSpeech.ERROR)
-        if (queued != TextToSpeech.SUCCESS) {
+        val budget = budgetFor(text)
+        var ok = false
+        var attempt = 0
+        while (attempt < 2 && !ok) {
+            attempt++
+            val id = "nawal-own-" + lines.incrementAndGet()
+            val latch = CountDownLatch(1)
+            done[id] = latch
+            runCatching { instance.setSpeechRate(Speak.rate(context)) }
+            val queued = runCatching {
+                instance.synthesizeToFile(text, android.os.Bundle(), file, id)
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (queued != TextToSpeech.SUCCESS) {
+                done.remove(id)
+                file.delete()
+                fallback(context, text, "synthesize refused " + queued)
+                return
+            }
+            ok = latch.await(budget, TimeUnit.MILLISECONDS) && file.isFile && file.length() >= 44
             done.remove(id)
-            file.delete()
-            fallback(context, text, "synthesize refused " + queued)
-            return
+            if (!ok) {
+                Trace.event(
+                    context,
+                    "voice-own: synthesis attempt " + attempt + " gave nothing chars=" + text.length +
+                        " budget=" + budget + " ms=" + (System.currentTimeMillis() - startedAt),
+                )
+                file.delete()
+            }
         }
-        val ok = latch.await(SYNTHESIS_BUDGET_MS, TimeUnit.MILLISECONDS)
-        done.remove(id)
-        if (!ok || !file.isFile || file.length() < 44) {
-            file.delete()
+        if (!ok) {
             fallback(context, text, "synthesis slow or empty")
             return
         }

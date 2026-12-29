@@ -423,6 +423,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         LaunchedEffect(rootView) { Speak.attachUi(rootView) }
+        LaunchedEffect(Unit) { Photo.migrateDefault512(context) }
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
             val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }

@@ -270,8 +270,27 @@ object Photo {
      * a phone that already chose 256 stays on 256; anything else - the old 192 included - reads as
      * the fast choice. The glasses camera reads this too, so one setting covers both cameras.
      */
+    /**
+     * One-time: the default moves to 512.
+     *
+     * Measured on his own phone: at 512 the same scene gave a longer sentence, a third more detail
+     * and no repeated lines at all, for about a sixth more time. A setting he chose himself is
+     * left alone; only the old default moves.
+     */
+    fun migrateDefault512(context: Context) {
+        val prefs = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("edge_512_migrated", false)) return
+        val current = prefs.getString("edge", "256")
+        if (current == "256" || current == null) {
+            prefs.edit().putString("edge", "512").putBoolean("edge_512_migrated", true).apply()
+            Trace.event(context, "photo: edge default moved to 512 once")
+        } else {
+            prefs.edit().putBoolean("edge_512_migrated", true).apply()
+        }
+    }
+
     fun edge(context: Context): Int {
-        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "256")
+        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "512")
         return when (value) {
             "512" -> 512
             "256" -> 256
