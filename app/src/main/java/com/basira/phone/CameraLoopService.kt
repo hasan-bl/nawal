@@ -61,12 +61,25 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var lastLine = ""
     private var lastLineAt = 0L
 
-    /** How much two sentences share, word for word. */
+    /**
+     * What a sentence says, without the words that only carry it.
+     *
+     * "الصورة تُظهر غرفة معيشة مزدحمة" and "تُظهر الصورة غرفة معيشة مزدحمة" are the same sentence
+     * with two words swapped, and the reader heard both. Comparison happens on the words that
+     * carry meaning, in no order.
+     */
+    private fun words(line: String): Set<String> =
+        line.replace(Regex("[،.,؛:!؟()\"]"), " ")
+            .split(' ')
+            .map { it.trim() }
+            .filter { it.length > 2 && it !in OPENERS }
+            .toSet()
+
     private fun overlap(a: String, b: String): Float {
-        val first = a.split(' ').filter { it.length > 2 }.toSet()
-        val second = b.split(' ').filter { it.length > 2 }.toSet()
+        val first = words(a)
+        val second = words(b)
         if (first.isEmpty() || second.isEmpty()) return 1f
-        return (first intersect second).size.toFloat() / minOf(first.size, second.size)
+        return (first intersect second).size.toFloat() / (first union second).size
     }
 
     override fun onCreate() {
@@ -266,12 +279,19 @@ class CameraLoopService : Service(), LifecycleOwner {
                         }
 
                         override fun onError(exception: ImageCaptureException) {
-                            Trace.event(
-                                this@CameraLoopService,
-                                "loop service: capture error " + exception.imageCaptureError +
-                                    " (" + captureErrorName(exception.imageCaptureError) + ") " +
-                                    (exception.message ?: "").take(80),
-                            )
+                            val name = captureErrorName(exception.imageCaptureError)
+                            // A camera closed while the loop is being stopped is the stop, not a fault.
+                            if (exception.imageCaptureError == ImageCapture.ERROR_CAMERA_CLOSED &&
+                                !MainActivity.loopRunning
+                            ) {
+                                Trace.event(this@CameraLoopService, "loop service: camera closed during stop")
+                            } else {
+                                Trace.event(
+                                    this@CameraLoopService,
+                                    "loop service: capture error " + exception.imageCaptureError +
+                                        " (" + name + ") " + (exception.message ?: "").take(80),
+                                )
+                            }
                             latch.countDown()
                         }
                     },
@@ -372,7 +392,7 @@ class CameraLoopService : Service(), LifecycleOwner {
         // the second is the model guessing. The first stands; the second is not spoken.
         if (line.isNotBlank() && lastLine.isNotBlank() &&
             System.currentTimeMillis() - lastLineAt < CONTRADICTION_MS &&
-            overlap(line, lastLine) < 0.25f
+            overlap(line, lastLine) < 0.15f
         ) {
             Trace.event(
                 this,
@@ -381,10 +401,13 @@ class CameraLoopService : Service(), LifecycleOwner {
             )
             return
         }
-        if (line.isNotBlank() && line.trim() == lastLine.trim()) {
-            // The same sentence twice in a row means the picture did not change, and reading it
+        if (line.isNotBlank() && lastLine.isNotBlank() && overlap(line, lastLine) >= 0.75f) {
+            // The same scene in almost the same words: the picture did not change, and reading it
             // again sounds like the app is stuck on one image.
-            Trace.event(this, "loop service: same description twice, not spoken")
+            Trace.event(
+                this,
+                "loop service: same description twice (" + overlap(line, lastLine) + "), not spoken",
+            )
             return
         }
         lastLine = line
@@ -436,6 +459,9 @@ class CameraLoopService : Service(), LifecycleOwner {
         private const val DARK_LINE_MS = 60_000L
         private const val NO_FRAME_LINE_MS = 60_000L
         private const val CONTRADICTION_MS = 8_000L
+
+        /** Words that only carry a sentence: they say nothing about the scene. */
+        private val OPENERS = setOf("الصورة", "تظهر", "تُظهر", "يظهر", "تبدو", "فيها", "عليها")
 
         /** How often the loop may say the glasses dropped: once every half minute. */
         private const val GLASSES_LINE_MS = 30_000L

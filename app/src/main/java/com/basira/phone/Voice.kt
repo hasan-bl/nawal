@@ -188,6 +188,13 @@ object Voice {
             if (queued != TextToSpeech.SUCCESS) {
                 done.remove(id)
                 file.delete()
+                // -1 is the engine refusing a request it is still busy with. One more ask after a
+                // breath, and only then the phone's own voice.
+                Trace.event(context, "voice-own: synthesize refused " + queued + " attempt=" + attempt)
+                if (attempt < 2) {
+                    Thread.sleep(150)
+                    continue
+                }
                 fallback(context, text, "synthesize refused " + queued)
                 return
             }

@@ -45,11 +45,13 @@ object Local {
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
             "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
-            "visible; never guess; never name a person without a visible face.",
+            "visible; never guess; never name a person without a visible face. " +
+            "Start with the description itself: no preamble, no reasoning, nothing before it.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
             "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
-            "person without a visible face.",
+            "person without a visible face. Start with the description itself: no preamble, no " +
+            "reasoning, nothing before it.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
             "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
@@ -68,11 +70,13 @@ object Local {
         promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
             "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
-            "visible; never guess; never name a person without a visible face.",
+            "visible; never guess; never name a person without a visible face. " +
+            "Start with the description itself: no preamble, no reasoning, nothing before it.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
             "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
-            "person without a visible face.",
+            "person without a visible face. Start with the description itself: no preamble, no " +
+            "reasoning, nothing before it.",
         urls = listOf(
             "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
             "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm?download=true",
@@ -274,7 +278,11 @@ object Local {
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("backend", "auto") ?: "auto"
 
     fun setBackend(context: Context, value: String) =
-        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit().putString("backend", value).apply()
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit()
+            .putString("backend", value)
+            // A choice made here is his, and it outranks anything left by an older build.
+            .putBoolean("backend_manual", true)
+            .apply()
 
     /** Drops the loaded engine so the next description reloads it on the chosen backend. */
     fun reset() {
@@ -294,11 +302,17 @@ object Local {
         // The question is asked once per phone, not once per frame, and the answer is kept: a
         // backend that failed is not asked again on the next launch, because the cost of asking
         // is a load that ends in the same place.
-        val resolved = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
-            .getString("backend_resolved", null)
+        val prefs = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+        val stored = prefs.getString("backend", "auto") ?: "auto"
+        val manual = prefs.getBoolean("backend_manual", false)
+        // "cpu" written by an older build is not a decision he made: an update must not lock the
+        // phone to the slowest engine for the rest of its life.
+        val choice = if (stored == "cpu" && !manual) "auto" else stored
+        val resolved = prefs.getString("backend_resolved", null)
+        // The candidates are listed here, explicitly, and every one of them is tried in turn.
         val order = when {
-            backendChoice(context) == "cpu" -> listOf(Backend.CPU())
-            backendChoice(context) == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
+            choice == "cpu" -> listOf(Backend.CPU())
+            choice == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
             resolved == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
             resolved == "cpu" -> listOf(Backend.CPU())
             else -> listOf(Backend.GPU(), Backend.NPU(), Backend.CPU())
@@ -306,8 +320,8 @@ object Local {
         backendErrors = ""
         Trace.event(
             context,
-            "model: choice=" + backendChoice(context) + " resolved=" + (resolved ?: "none") +
-                " order=" + order.joinToString(",") { it.name },
+            "model: stored=" + stored + " manual=" + manual + " choice=" + choice +
+                " resolved=" + (resolved ?: "none") + " order=" + order.joinToString(",") { it.name },
         )
         for (backend in order) {
             var why = ""
