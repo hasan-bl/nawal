@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 219
-        versionName = "2.11.32"
+        versionCode = 220
+        versionName = "2.11.33"
         ndk { abiFilters += listOf("arm64-v8a") }
         // Meta Wearables DAT in Developer Mode: app attestation is not used, so both values are
         // the literal 0. They are placeholders because the SDK reads them from the merged manifest.
@@ -108,8 +108,6 @@ dependencies {
 
     // Phase 2: the on-device model, in 1.1.70's exact shape, behind a switch that is off.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
-    // Gemini Nano, if the phone has it: the question is asked first, nothing depends on it.
-    implementation("com.google.mlkit:genai-image-description:1.0.0-beta2")
     // Primary translator: ML Kit on the phone. Marian stays behind the same door as the fallback.
     implementation("com.google.mlkit:translate:17.0.3")
 
