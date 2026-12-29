@@ -41,12 +41,12 @@ object Local {
      * better than an invention, so this one answers in English and the phone translates: English
      * is what these models are trained on, and the translator is already here.
      */
-    val ACCURATE = Model(
+    val INTERNVL = Model(
         id = "internvl1b",
         file = "InternVL3-1B.litertlm",
         size = 738_902_016L,
         sha256 = "6ab8028669a549823fca784a622f980c36bd4414242af86ee96409344f597e26",
-        label = "\u0623\u062f\u0642 (1B)",
+        label = "\u062f\u0642\u064a\u0642 (1B)",
         prompt = "Describe what you see.",
         promptRetry = "What is in this picture?",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
@@ -60,6 +60,32 @@ object Local {
         urls = listOf(
             "https://huggingface.co/litert-community/InternVL3-1B/resolve/main/InternVL3-1B.litertlm?download=true",
             "https://hf-mirror.com/litert-community/InternVL3-1B/resolve/main/InternVL3-1B.litertlm?download=true",
+        ),
+        visionOnCpu = false,
+    )
+
+    /** The one that is known to execute and answer: 500M, now on the GPU when the phone allows it. */
+    val ACCURATE = Model(
+        id = "500",
+        file = "SmolVLM2-500M.litertlm",
+        size = 363_085_824L,
+        sha256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e",
+        label = "\u0623\u062f\u0642 (500)",
+        prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
+        promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
+        system = "You describe what is in front of a blind person in one short sentence: what it is " +
+            "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
+            "visible; never guess; never name a person without a visible face. " +
+            "Start with the description itself: no preamble, no reasoning, nothing before it.",
+        systemDetailed = "You describe what is in front of a blind person in two or three short " +
+            "sentences: what it is, where it is, how far, and the details worth hearing. " +
+            "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
+            "person without a visible face. Start with the description itself: no preamble, no " +
+            "reasoning, nothing before it.",
+        urls = listOf(
+            "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
+            "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
+            "https://hf-mirror.com/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
         ),
         visionOnCpu = false,
     )
@@ -91,12 +117,12 @@ object Local {
         visionOnCpu = true,
     )
 
-    /** Two models: the accurate 1B, and the fast 450 for the loop. */
-    val MODELS = listOf(ACCURATE, FAST)
+    /** What he can choose: the 500 that answers, the fast 450, and the 1B that did not execute. */
+    val MODELS = listOf(ACCURATE, FAST, INTERNVL)
 
     /** Which model he chose. The accurate one is the default and the fallback. */
     fun current(context: Context): Model {
-        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "internvl1b")
+        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "500")
         return MODELS.firstOrNull { it.id == id } ?: ACCURATE
     }
 
@@ -107,8 +133,8 @@ object Local {
 
     // Kept for the downloads screen's arithmetic.
     val SIZE: Long get() = ACCURATE.size
-    const val FILE_NAME = "InternVL3-1B.litertlm"
-    const val SHA256 = "6ab8028669a549823fca784a622f980c36bd4414242af86ee96409344f597e26"
+    const val FILE_NAME = "SmolVLM2-500M.litertlm"
+    const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
 
     // The model answers in English and the app translates.
     const val PROMPT_SHORT = "بالعربية فقط. صف الظاهر فقط، بلا تخمين، ولا تذكر شخصاً بلا وجه ظاهر. " +
@@ -277,6 +303,10 @@ object Local {
     var backendErrors: String = ""
         private set
 
+    /** Set when the GPU could not run the model: the rest of this process stays on the CPU. */
+    @Volatile
+    private var cpuOnly = false
+
     /** "auto", "gpu" or "cpu": what he chose, or what the phone managed. */
     fun backendChoice(context: Context): String =
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("backend", "auto") ?: "auto"
@@ -317,6 +347,7 @@ object Local {
         // reusing it kept the phone on the CPU for good. The probe starts again under a new key.
         val resolved = prefs.getString("backend_probe2", null)
         val order = when {
+            cpuOnly -> listOf(Backend.CPU())
             choice == "cpu" -> listOf(Backend.CPU())
             choice == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
             resolved == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
@@ -430,8 +461,9 @@ object Local {
             "local: length=" + (if (detailed) "detailed" else "short") + " maxTokens=" + maxTokens +
                 " prompt=" + (if (retry) "retry" else "normal"),
         )
-        val conversation = current.createConversation(config)
         return try {
+            val conversation = current.createConversation(config)
+            try {
             val contents = Contents.of(Content.Text(prompt), Content.ImageBytes(jpeg))
             val builder = StringBuilder()
             val startedAt = System.currentTimeMillis()
@@ -468,15 +500,31 @@ object Local {
             val perChunk = if (chunks > 0) total / chunks else 0L
             Trace.event(
                 context,
-                "model: answered chars=" + text.length + " first=" + firstMs + "ms chunks=" + chunks +
-                    " total=" + total + "ms ms/chunk=" + perChunk,
+                "model: answered backend=" + backendUsed + " chars=" + text.length +
+                    " first=" + firstMs + "ms chunks=" + chunks + " total=" + total + "ms ms/chunk=" + perChunk,
             )
+            // An empty answer on the GPU is a backend that cannot run this model: the same frame
+            // is asked again on the CPU instead of being spoken as nothing.
+            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly) {
+                cpuOnly = true
+                reset()
+                Trace.event(context, "model: GPU gave nothing, asking again on the CPU")
+                return describe(context, jpeg, retry, screen, question, onSentence)
+            }
             text
+            } finally {
+                runCatching { conversation.close() }
+            }
         } catch (t: Throwable) {
-            Trace.mark(context, "model: generation failed " + t.javaClass.simpleName)
+            Trace.mark(context, "model: generation failed " + t.javaClass.simpleName + ": " +
+                (t.message ?: "").take(80))
+            if (backendUsed == "gpu" && !cpuOnly) {
+                cpuOnly = true
+                reset()
+                Trace.event(context, "model: GPU failed, asking again on the CPU")
+                return describe(context, jpeg, retry, screen, question, onSentence)
+            }
             ""
-        } finally {
-            runCatching { conversation.close() }
         }
     }
 }
