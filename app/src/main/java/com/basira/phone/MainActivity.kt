@@ -424,6 +424,16 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(rootView) { Speak.attachUi(rootView) }
         LaunchedEffect(Unit) { Photo.migrateDefault512(context) }
+        // The model is loaded while he is still on the main screen: the first shot used to pay for
+        // it, and that is where ten seconds came from.
+        LaunchedEffect(Unit) {
+            delay(2500)
+            if (Describe.mode(context) != Describe.CLOUD && Local.ready(context)) {
+                val at = System.currentTimeMillis()
+                withContext(Dispatchers.IO) { Local.load(context) }
+                Trace.event(context, "model: warmed in " + (System.currentTimeMillis() - at) + "ms")
+            }
+        }
         LaunchedEffect(Unit) {
             Trace.event(context, "first-frame")
             val freed = withContext(Dispatchers.IO) { Local.purgeOldModel(context) }

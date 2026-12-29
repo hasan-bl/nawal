@@ -34,28 +34,32 @@ object Local {
         val visionOnCpu: Boolean,
     )
 
-    /** The accurate one he already runs, and the faster experiment beside it. */
+    /**
+     * The accurate one: InternVL3-1B, the same LiteRT-LM format, three times the parameters.
+     *
+     * The 500M model invented people and objects on plain scenes. He said a rough translation is
+     * better than an invention, so this one answers in English and the phone translates: English
+     * is what these models are trained on, and the translator is already here.
+     */
     val ACCURATE = Model(
-        id = "500",
-        file = "SmolVLM2-500M.litertlm",
-        size = 363_085_824L,
-        sha256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e",
-        label = "\u0623\u062f\u0642 (500)",
-        prompt = "\u0623\u062c\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637. \u0635\u0641 \u0645\u0627 \u062a\u0631\u0649.",
-        promptRetry = "\u0645\u0627\u0630\u0627 \u062a\u0631\u0649\u061f",
+        id = "internvl1b",
+        file = "InternVL3-1B.litertlm",
+        size = 738_902_016L,
+        sha256 = "6ab8028669a549823fca784a622f980c36bd4414242af86ee96409344f597e26",
+        label = "\u0623\u062f\u0642 (1B)",
+        prompt = "Describe what you see.",
+        promptRetry = "What is in this picture?",
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
-            "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
-            "visible; never guess; never name a person without a visible face. " +
-            "Start with the description itself: no preamble, no reasoning, nothing before it.",
+            "and where it is. Plain everyday words. Describe only what is visible; never guess; " +
+            "never name a person without a visible face. Start with the description itself: no " +
+            "preamble, no reasoning, nothing before it.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
-            "sentences: what it is, where it is, how far, and the details worth hearing. " +
-            "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
-            "person without a visible face. Start with the description itself: no preamble, no " +
-            "reasoning, nothing before it.",
+            "sentences: what it is, where it is, how far, and the details worth hearing. Describe " +
+            "only what is visible; never guess; never name a person without a visible face. Start " +
+            "with the description itself: no preamble, no reasoning, nothing before it.",
         urls = listOf(
-            "https://nawal-proxy.hasanbelal2000.workers.dev/nawal/models/SmolVLM2-500M.litertlm",
-            "https://huggingface.co/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
-            "https://hf-mirror.com/litert-community/SmolVLM2-500M/resolve/main/SmolVLM2-500M.litertlm?download=true",
+            "https://huggingface.co/litert-community/InternVL3-1B/resolve/main/InternVL3-1B.litertlm?download=true",
+            "https://hf-mirror.com/litert-community/InternVL3-1B/resolve/main/InternVL3-1B.litertlm?download=true",
         ),
         visionOnCpu = false,
     )
@@ -87,13 +91,13 @@ object Local {
         visionOnCpu = true,
     )
 
-    // One model now: the 450. The 500 stays defined only so it can be found and deleted.
-    val MODELS = listOf(FAST)
+    /** Two models: the accurate 1B, and the fast 450 for the loop. */
+    val MODELS = listOf(ACCURATE, FAST)
 
     /** Which model he chose. The accurate one is the default and the fallback. */
     fun current(context: Context): Model {
-        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "450")
-        return MODELS.firstOrNull { it.id == id } ?: FAST
+        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "internvl1b")
+        return MODELS.firstOrNull { it.id == id } ?: ACCURATE
     }
 
     fun setCurrent(context: Context, model: Model) {
@@ -103,8 +107,8 @@ object Local {
 
     // Kept for the downloads screen's arithmetic.
     val SIZE: Long get() = ACCURATE.size
-    const val FILE_NAME = "SmolVLM2-500M.litertlm"
-    const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
+    const val FILE_NAME = "InternVL3-1B.litertlm"
+    const val SHA256 = "6ab8028669a549823fca784a622f980c36bd4414242af86ee96409344f597e26"
 
     // The model answers in English and the app translates.
     const val PROMPT_SHORT = "بالعربية فقط. صف الظاهر فقط، بلا تخمين، ولا تذكر شخصاً بلا وجه ظاهر. " +
@@ -244,13 +248,13 @@ object Local {
     }
 
     /**
-     * Deletes the old 500M file, but only when the 450M is on the phone and whole: he must never
-     * be left with no model because we tidied up too early. Returns the bytes freed.
+     * Deletes the retired 500M file, and only once the model that replaced it is whole: he must
+     * never be left with no model because we tidied up too early. Returns the bytes freed.
      */
     fun purgeOldModel(context: Context): Long {
-        if (!ready(context, FAST)) return 0L
+        if (!ready(context, ACCURATE)) return 0L
         var freed = 0L
-        listOf(ACCURATE.file, ACCURATE.file + ".part").forEach { name ->
+        listOf("SmolVLM2-500M.litertlm", "SmolVLM2-500M.litertlm.part").forEach { name ->
             val file = File(dir(context), name)
             if (file.isFile) {
                 val size = file.length()
@@ -308,8 +312,10 @@ object Local {
         // "cpu" written by an older build is not a decision he made: an update must not lock the
         // phone to the slowest engine for the rest of its life.
         val choice = if (stored == "cpu" && !manual) "auto" else stored
-        val resolved = prefs.getString("backend_resolved", null)
-        // The candidates are listed here, explicitly, and every one of them is tried in turn.
+        // A stored answer is only worth keeping if it came from a run that actually offered the
+        // faster backends. The old key held "cpu" from a build whose list was the CPU alone, and
+        // reusing it kept the phone on the CPU for good. The probe starts again under a new key.
+        val resolved = prefs.getString("backend_probe2", null)
         val order = when {
             choice == "cpu" -> listOf(Backend.CPU())
             choice == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
@@ -322,6 +328,13 @@ object Local {
             context,
             "model: stored=" + stored + " manual=" + manual + " choice=" + choice +
                 " resolved=" + (resolved ?: "none") + " order=" + order.joinToString(",") { it.name },
+        )
+        // Said in full, so the next log answers "was the GPU even offered" without inference.
+        Trace.event(
+            context,
+            "backend candidates: GPU(" + (if (order.any { it is Backend.GPU }) "added" else "skipped: choice=" + choice + " resolved=" + (resolved ?: "none")) + ")" +
+                " NPU(" + (if (order.any { it is Backend.NPU }) "added" else "skipped: choice=" + choice) + ")" +
+                " CPU(added)",
         )
         for (backend in order) {
             var why = ""
@@ -347,7 +360,7 @@ object Local {
                 loadedPath = path
                 backendUsed = backend.name.lowercase()
                 context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit()
-                    .putString("backend_resolved", backendUsed).apply()
+                    .putString("backend_probe2", backendUsed).apply()
                 Trace.event(
                     context,
                     "model: loaded on " + backend.name + " took=" +
