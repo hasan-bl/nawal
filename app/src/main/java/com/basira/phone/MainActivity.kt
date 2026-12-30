@@ -423,7 +423,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         LaunchedEffect(rootView) { Speak.attachUi(rootView) }
-        LaunchedEffect(Unit) { Photo.migrateDefault512(context) }
+        LaunchedEffect(Unit) { Photo.migrateDefault768(context) }
         // The model is loaded while he is still on the main screen: the first shot used to pay for
         // it, and that is where ten seconds came from.
         LaunchedEffect(Unit) {

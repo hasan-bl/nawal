@@ -279,6 +279,19 @@ object Photo {
      * and no repeated lines at all, for about a sixth more time. A setting he chose himself is
      * left alone; only the old default moves.
      */
+    /**
+     * One-time: the default frame size moves to 768.
+     *
+     * 2.11.40 was 512, and 2.11.41 is the same build with this one number changed, so the two logs
+     * answer one question: does the model take more detail, and what does it cost.
+     */
+    fun migrateDefault768(context: Context) {
+        val prefs = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("edge_768_migrated", false)) return
+        prefs.edit().putString("edge", "768").putBoolean("edge_768_migrated", true).apply()
+        Trace.event(context, "photo: edge default moved to 768 once")
+    }
+
     fun migrateDefault512(context: Context) {
         val prefs = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
         if (prefs.getBoolean("edge_512_migrated", false)) return
@@ -292,8 +305,9 @@ object Photo {
     }
 
     fun edge(context: Context): Int {
-        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "512")
+        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "768")
         return when (value) {
+            "768" -> 768
             "512" -> 512
             "256" -> 256
             else -> 196

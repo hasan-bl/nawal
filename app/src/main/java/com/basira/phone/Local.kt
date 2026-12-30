@@ -481,7 +481,15 @@ object Local {
         runCatching {
             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
-            Trace.event(context, "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size)
+            // What the model is handed, and how many image tokens that is if the grid is 32x32
+            // per token. The engine exposes no counter, so the number is marked as expected: a
+            // measured figure that does not exist would be worse than an honest estimate.
+            val tiles = ((opts.outWidth + 31) / 32) * ((opts.outHeight + 31) / 32)
+            Trace.event(
+                context,
+                "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size +
+                    " tokens=expected(" + tiles + ")",
+            )
         }
         Trace.mark(
             context,
