@@ -278,23 +278,58 @@ object Arabic {
     }
 
     /** True when what is left is a description worth translating. */
-    fun usable(english: String): Boolean {
+    /**
+     * Why a sentence cannot be spoken, or null when it can.
+     *
+     * The name of the rule is what the log needs: "unusable" alone said nothing about which of
+     * five checks refused a description he then never heard.
+     */
+    fun unusableReason(english: String): String? {
         val text = english.trim()
-        if (text.isEmpty()) return false
-        if (text.none { it.isLetter() }) return false
-        if (isAppEcho(text)) return false
-        if (echoesInstruction(text)) return false
-        if (Regex("(.)\\1{3,}").containsMatchIn(text)) return false
+        if (text.isEmpty()) return "empty"
+        if (text.none { it.isLetter() }) return "no-letters"
+        if (isAppEcho(text)) return "app-echo"
+        if (echoesInstruction(text)) return "instruction-echo"
+        if (Regex("(.)\\1{3,}").containsMatchIn(text)) return "repeated-char"
         val lower = text.split(Regex("[^\\p{L}]+")).filter { it.isNotBlank() }.map { it.lowercase() }
         var run = 1
         for (index in 1 until lower.size) {
             if (lower[index] == lower[index - 1]) {
                 run++
-                if (run >= 3) return false
+                if (run >= 3) return "repeated-word"
             } else run = 1
         }
-        return true
+        return null
     }
+
+    fun usable(english: String): Boolean = unusableReason(english) == null
+
+    /**
+     * The sentence made speakable: repeats collapsed, stray scripts removed.
+     *
+     * A model that slips into Chinese inside an Arabic sentence is not a reason to lose the
+     * sentence, and a word said three times is not a reason either. Clean first, judge after.
+     */
+    fun sanitize(text: String): String {
+        var working = text
+        // Chinese, Japanese, Korean, Cyrillic, Hebrew, Devanagari: nothing he can hear.
+        working = working.filter { ch ->
+            val block = Character.UnicodeBlock.of(ch)
+            block != Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS &&
+                block != Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A &&
+                block != Character.UnicodeBlock.HIRAGANA &&
+                block != Character.UnicodeBlock.KATAKANA &&
+                block != Character.UnicodeBlock.HANGUL_SYLLABLES &&
+                block != Character.UnicodeBlock.CYRILLIC &&
+                block != Character.UnicodeBlock.HEBREW &&
+                block != Character.UnicodeBlock.DEVANAGARI
+        }
+        // "...." and "!!!!" are punctuation, not speech.
+        working = working.replace(Regex("([\\p{P}])\\1{2,}"), "$1")
+        working = collapseRepeats(working)
+        return working.replace(Regex("\\s+"), " ").trim()
+    }
+
 
     /** The app's own buttons and labels, in the words the model might hand back. */
     private val UI_WORDS = setOf(

@@ -1125,46 +1125,38 @@ class MainActivity : ComponentActivity() {
             if (downloadProgress >= 0f) {
                 DownloadProgress(downloadLabel, downloadProgress) { askProgress(context) }
             }
-            Local.MODELS.forEach { model ->
-                val ready = Local.ready(context, model)
-                val part = Local.partialBytes(context, model)
-                val mb = model.size / (1024 * 1024)
-                val chosen = Local.current(context).id == model.id
-                Text(
-                    text = "نموذج " + model.label + (if (chosen) " \u2014 المختار" else "") + ": " +
-                        when {
-                            ready -> "موجود"
-                            part > 0 -> "ناقص، " + part / (1024 * 1024) + " من " + mb + " ميغا، " +
-                                (part * 100 / model.size) + " بالمئة"
-                            else -> "غير موجود، " + mb + " ميغا"
-                        },
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    modifier = Modifier.silent(),
-                )
-                Button(
-                    onClick = {
-                        if (ready) {
-                            Local.setCurrent(context, model)
-                            status = "النموذج الآن: " + model.label
-                            refresh++
-                        } else {
-                            Local.setCurrent(context, model)
-                            startModelDownload(context) { refresh++ }
-                        }
+            // One model, and the file kept manageable: its state, a download, and a delete.
+            val model = Local.current(context)
+            val ready = Local.ready(context, model)
+            val part = Local.partialBytes(context, model)
+            val mb = model.size / (1024 * 1024)
+            Text(
+                text = "نموذج " + model.label + ": " +
+                    when {
+                        ready -> "موجود، " + mb + " ميغا"
+                        part > 0 -> "ناقص، " + part / (1024 * 1024) + " من " + mb + " ميغا، " +
+                            (part * 100 / model.size) + " بالمئة"
+                        else -> "غير موجود، " + mb + " ميغا"
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                ) {
-                    // The button is the only thing the reader sees here, so it carries the whole
-                    // state: which model, whether it is here, and what pressing it does.
-                    Text(
-                        if (chosen && ready) "نموذج " + model.label + "، المختار"
-                        else if (ready) "استخدم نموذج " + model.label
-                        else if (part > 0) "أكمل تنزيل نموذج " + model.label + "، " + mb + " ميغا"
-                        else "تنزيل نموذج " + model.label + "، " + mb + " ميغا",
-                        fontSize = 18.sp,
-                    )
-                }
+                color = Color.White,
+                fontSize = 18.sp,
+                modifier = Modifier.silent(),
+            )
+            Button(
+                onClick = {
+                    Trace.event(context, "press: model-download ready=" + ready + " part=" + part)
+                    startModelDownload(context) { refresh++ }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) {
+                Text(
+                    when {
+                        ready -> "إعادة تنزيل نموذج " + model.label + "، " + mb + " ميغا"
+                        part > 0 -> "أكمل تنزيل النموذج، " + mb + " ميغا"
+                        else -> "تنزيل النموذج، " + mb + " ميغا"
+                    },
+                    fontSize = 18.sp,
+                )
             }
             Text(
                 text = Translation.state(context),
@@ -3003,9 +2995,21 @@ class MainActivity : ComponentActivity() {
                 // Strip the noise, cut the preamble out of the sentence, keep the description.
                 val stripped = Arabic.stripNoise(rawEnglish)
                 val cleaned = Arabic.cleanEnglish(stripped)
-                val english = Arabic.trimIncomplete(
+                val englishRaw = Arabic.trimIncomplete(
                     if (Local.detailed(this)) cleaned else Arabic.firstSentence(cleaned),
                 )
+                // Clean first, judge after: a stray script or a repeated word is not a reason to
+                // lose a description he was waiting for.
+                var english = Arabic.sanitize(englishRaw)
+                var reason = Arabic.unusableReason(english)
+                if (reason != null) {
+                    val firstOnly = Arabic.sanitize(Arabic.firstSentence(english))
+                    if (Arabic.unusableReason(firstOnly) == null) {
+                        Trace.mark(this, "gate: " + reason + ", kept the first sentence")
+                        english = firstOnly
+                        reason = null
+                    }
+                }
                 frameEnglish = english
                 Trace.mark(this, "local: after filter chars=" + english.length)
                 if (Arabic.noText(english)) {
@@ -3017,9 +3021,9 @@ class MainActivity : ComponentActivity() {
                     spoken = status
                     return ""
                 }
-                if (!Arabic.usable(english)) {
+                if (reason != null) {
                     frameStage = "gate"
-                    frameError = "unusable: " + rawEnglish.take(60)
+                    frameError = "unusable(" + reason + "): " + english.take(80)
                     reportFrame()
                     status = "لم أستطع وصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
                     spoken = status

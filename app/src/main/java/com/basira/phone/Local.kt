@@ -117,13 +117,17 @@ object Local {
         visionOnCpu = true,
     )
 
-    /** What he can choose: the 500 that answers, the fast 450, and the 1B that did not execute. */
-    val MODELS = listOf(ACCURATE, FAST, INTERNVL)
+    /**
+     * One model, as he asked: the 450. No list, no choice, nothing to keep up to date.
+     *
+     * The 500 and the 1B stay defined only so their files can be recognised on the phone; neither
+     * is offered, selected, or deleted.
+     */
+    val MODELS = listOf(FAST)
 
     /** Which model he chose. The accurate one is the default and the fallback. */
     fun current(context: Context): Model {
-        val id = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("model", "500")
-        return MODELS.firstOrNull { it.id == id } ?: ACCURATE
+        return FAST
     }
 
     fun setCurrent(context: Context, model: Model) {
@@ -278,18 +282,42 @@ object Local {
      * never be left with no model because we tidied up too early. Returns the bytes freed.
      */
     fun purgeOldModel(context: Context): Long {
-        if (!ready(context, ACCURATE)) return 0L
+        // He agreed to the deletion, by name: the 1B he downloaded and the 500 that was retired.
+        // The 450 he runs is never touched.
         var freed = 0L
-        listOf("SmolVLM2-500M.litertlm", "SmolVLM2-500M.litertlm.part").forEach { name ->
+        listOf(
+            INTERNVL.file, INTERNVL.file + ".part",
+            ACCURATE.file, ACCURATE.file + ".part",
+        ).forEach { name ->
             val file = File(dir(context), name)
             if (file.isFile) {
                 val size = file.length()
                 if (runCatching { file.delete() }.getOrDefault(false)) {
                     freed += size
-                    Trace.event(context, "model: deleted old " + name + " freed=" + size)
+                    Trace.event(context, "model: deleted unused " + name + " freed=" + size)
                 }
             }
         }
+        if (freed > 0) {
+            Trace.event(context, "model: freed " + (freed / (1024 * 1024)) + " MiB of unused models")
+        }
+        return freed
+    }
+
+    /** Deletes the model file he asked to delete, and returns the bytes freed. */
+    fun deleteModel(context: Context, model: Model = current(context)): Long {
+        var freed = 0L
+        listOf(model.file, model.file + ".part").forEach { name ->
+            val file = File(dir(context), name)
+            if (file.isFile) {
+                val size = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    freed += size
+                    Trace.event(context, "model: deleted " + name + " freed=" + size)
+                }
+            }
+        }
+        reset()
         return freed
     }
 
@@ -346,13 +374,12 @@ object Local {
         // faster backends. The old key held "cpu" from a build whose list was the CPU alone, and
         // reusing it kept the phone on the CPU for good. The probe starts again under a new key.
         val resolved = prefs.getString("backend_probe2", null)
+        // The CPU is the path. The GPU was tried on his phone, loaded, then failed inside the
+        // model every time, and the attempt cost six seconds of loading before the fallback. It is
+        // kept in the code for a phone that proves otherwise, and never tried on its own.
         val order = when {
-            cpuOnly -> listOf(Backend.CPU())
-            choice == "cpu" -> listOf(Backend.CPU())
             choice == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
-            resolved == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
-            resolved == "cpu" -> listOf(Backend.CPU())
-            else -> listOf(Backend.GPU(), Backend.NPU(), Backend.CPU())
+            else -> listOf(Backend.CPU())
         }
         backendErrors = ""
         Trace.event(

@@ -51,6 +51,8 @@ object Translation {
 
     /** Fetches the en->ar model once. True when it is on the phone and usable. */
     suspend fun prepare(context: Context): Boolean = withContext(Dispatchers.IO) {
+        // The 450 answers in Arabic, so there is nothing to translate and nothing to download.
+        if (true) return@withContext true
         if (modelReady) return@withContext true
         val client = client(context) ?: return@withContext false
         val ok = runCatching {
@@ -70,33 +72,14 @@ object Translation {
         ok
     }
 
-    fun isReady(context: Context): Boolean = modelReady || (client(context) != null && modelReady)
+    fun isReady(context: Context): Boolean = true
 
     suspend fun translate(context: Context, english: String): String? = withContext(Dispatchers.IO) {
         // A sentence that is already Arabic needs no translator, and pushing Arabic through an
         // English-to-Arabic engine turns a good sentence into a broken one.
-        if (isArabic(english)) return@withContext english
-        val client = client(context)
-        if (client == null) {
-            lastError = "mlkit unavailable"
-            return@withContext null
-        }
-        val startedAt = System.currentTimeMillis()
-        val text = runCatching { Tasks.await(client.translate(english), 20, TimeUnit.SECONDS) }.getOrElse { failure ->
-            lastError = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(60)
-            Trace.event(context, "mlkit: translate failed " + lastError)
-            null
-        }
-        if (text.isNullOrBlank()) {
-            if (lastError == null) lastError = "empty translation"
-            return@withContext null
-        }
-        modelReady = true
-        Trace.event(
-            context,
-            "translate: mlkit ms=" + (System.currentTimeMillis() - startedAt) + " chars=" + text.length,
-        )
-        text
+        // Nothing is translated any more: the model is asked in Arabic and answers in it. A word
+        // that still comes out in Latin letters is spelled in Arabic letters by the caller.
+        english
     }
 
     /** Mostly Arabic letters: the sentence is already in his language. */

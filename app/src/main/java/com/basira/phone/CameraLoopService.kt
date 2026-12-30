@@ -414,13 +414,8 @@ class CameraLoopService : Service(), LifecycleOwner {
         lastLineAt = System.currentTimeMillis()
         // A sentence of a few letters is not a description: it is a slip, and speaking it teaches
         // him to distrust the loop. The next frame is taken instead.
-        if (line.trim().length < SHORT_LINE) {
-            // One more question before the silence: a single slip used to cost a whole frame of
-            // nothing, and he heard it as the loop stalling.
-            Trace.event(this, "loop service: answer too short, asking once more chars=" + line.trim().length)
-            line = runCatching { Sight.describe(this, bytes, retry = true) }.getOrNull().orEmpty()
-            Trace.event(this, "loop service: retry chars=" + line.trim().length)
-        }
+        // No second question: it doubled the time of a frame for an answer that was empty the
+        // first time. A short honest sentence once a minute is enough.
         if (line.trim().length < SHORT_LINE) {
             // Two questions and still no sentence: say why, once a minute, instead of leaving him
             // with a loop that has gone quiet for no reason he can hear.
