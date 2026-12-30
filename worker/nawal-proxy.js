@@ -1632,10 +1632,10 @@ async function serveApk(request, env, url) {
   if (!out.has("content-type")) out.set("content-type", "application/vnd.android.package-archive");
   if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
   out.set("content-disposition", `attachment; filename="Nawal-${version}.apk"`);
-  out.set(
-    "cache-control",
-    name === "latest.apk" ? "public, max-age=60" : "public, max-age=31536000, immutable",
-  );
+  // Short caches only: a version-named file can be replaced on purpose (a bad build, a re-cut of
+  // the same version), and a year-long immutable entry would keep serving the old bytes to the
+  // people who already installed it, with no way to tell them apart.
+  out.set("cache-control", name === "latest.apk" ? "public, max-age=60" : "public, max-age=300");
 
   return new Response(request.method === "HEAD" ? null : upstream.body, {
     status: upstream.status,
