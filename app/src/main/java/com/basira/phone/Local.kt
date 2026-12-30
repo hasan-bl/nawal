@@ -335,6 +335,20 @@ object Local {
     @Volatile
     private var cpuOnly = false
 
+    /** The vision backend handed to the engine that loaded, for the log. */
+    @Volatile
+    private var visionBackendUsed: Backend = Backend.CPU()
+
+    /** The last failure that stopped a backend from loading, for the stack in the log. */
+    @Volatile
+    private var loadFailure: Throwable? = null
+
+    /** The first frames of a stack: the class name alone never says where it broke. */
+    fun stackOf(failure: Throwable?): String {
+        if (failure == null) return "none"
+        return failure.stackTrace.take(3).joinToString(" | ") { it.toString() }.take(240)
+    }
+
     /** "auto", "gpu" or "cpu": what he chose, or what the phone managed. */
     fun backendChoice(context: Context): String =
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("backend", "auto") ?: "auto"
@@ -374,12 +388,12 @@ object Local {
         // faster backends. The old key held "cpu" from a build whose list was the CPU alone, and
         // reusing it kept the phone on the CPU for good. The probe starts again under a new key.
         val resolved = prefs.getString("backend_probe2", null)
-        // The CPU is the path. The GPU was tried on his phone, loaded, then failed inside the
-        // model every time, and the attempt cost six seconds of loading before the fallback. It is
-        // kept in the code for a phone that proves otherwise, and never tried on its own.
+        // The GPU is tried first, with the vision encoder left on the CPU: that is the pairing the
+        // model card documents as working, because the GPU delegate refuses the vision encoder's
+        // RESIZE_BILINEAR op and the runtime needs the whole encoder delegated.
         val order = when {
-            choice == "gpu" -> listOf(Backend.GPU(), Backend.CPU())
-            else -> listOf(Backend.CPU())
+            choice == "cpu" -> listOf(Backend.CPU())
+            else -> listOf(Backend.GPU(), Backend.CPU())
         }
         backendErrors = ""
         Trace.event(
@@ -399,18 +413,22 @@ object Local {
             val attemptAt = System.currentTimeMillis()
             val built = runCatching {
                 Trace.mark(context, "model: loading on " + backend.name)
+                // One object, built here, used by the engine and printed in the log, so the log
+                // reports the pairing that actually ran and not what the settings intended.
+                visionBackendUsed = if (model.visionOnCpu) Backend.CPU() else backend
                 val created = Engine(
                     EngineConfig(
                         modelPath = path,
                         backend = backend,
-                        visionBackend = if (model.visionOnCpu) Backend.CPU() else backend,
+                        visionBackend = visionBackendUsed,
                         cacheDir = File(context.cacheDir, "litert").apply { mkdirs() }.absolutePath,
                     ),
                 )
                 created.initialize()
                 created
             }.getOrElse { failure ->
-                why = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(80)
+                why = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(120)
+                loadFailure = failure
                 null
             }
             if (built != null) {
@@ -422,13 +440,18 @@ object Local {
                 Trace.event(
                     context,
                     "model: loaded on " + backend.name + " took=" +
-                        (System.currentTimeMillis() - attemptAt) + "ms why=" + backendErrors,
+                        (System.currentTimeMillis() - attemptAt) + "ms text=" + backend.name +
+                        " vision=" + visionBackendUsed.name + " why=" + backendErrors,
                 )
                 return built
             }
             backendErrors = (backendErrors + backend.name + "(" +
                 (System.currentTimeMillis() - attemptAt) + "ms): " + why + " | ").take(400)
-            Trace.event(context, "model: " + backend.name + " failed " + why.take(200))
+            Trace.event(
+                context,
+                "model: " + backend.name + " failed " + why.take(200) +
+                    " stack=" + stackOf(loadFailure),
+            )
         }
         return null
     }
@@ -543,7 +566,11 @@ object Local {
             if (text.isBlank() && backendUsed == "gpu" && !cpuOnly) {
                 cpuOnly = true
                 reset()
-                Trace.event(context, "model: GPU gave nothing, asking again on the CPU")
+                Trace.event(
+                    context,
+                    "model: GPU answered nothing chars=" + text.length + " backend=" + backendUsed +
+                        ", asking again on the CPU",
+                )
                 return describe(context, jpeg, retry, screen, question, onSentence)
             }
             text
@@ -551,8 +578,11 @@ object Local {
                 runCatching { conversation.close() }
             }
         } catch (t: Throwable) {
-            Trace.mark(context, "model: generation failed " + t.javaClass.simpleName + ": " +
-                (t.message ?: "").take(80))
+            Trace.event(
+                context,
+                "model: generation failed backend=" + backendUsed + " " + t.javaClass.simpleName +
+                    ": " + (t.message ?: "").take(160) + " stack=" + stackOf(t),
+            )
             if (backendUsed == "gpu" && !cpuOnly) {
                 cpuOnly = true
                 reset()
