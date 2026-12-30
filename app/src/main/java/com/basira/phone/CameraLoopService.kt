@@ -256,7 +256,7 @@ class CameraLoopService : Service(), LifecycleOwner {
         noFrameTicks = 0
         shots++
         val edge = Photo.edge(this)
-        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@CameraLoopService) }
         if (bytes.isEmpty()) return
         describeFrame(bytes, source, startedAt, heat)
     }

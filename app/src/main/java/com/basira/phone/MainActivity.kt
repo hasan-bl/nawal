@@ -2651,7 +2651,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val edge = Photo.edge(this)
-        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.event(this, "voice: search frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
         val english = withContext(Dispatchers.IO) {
             Local.describe(this@MainActivity, bytes, question = question)
@@ -2700,7 +2700,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val edge = Photo.edge(this)
-        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.event(this, "glasses: frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
         val text = answer(bytes)
         if (text.isBlank()) {
@@ -2832,7 +2832,7 @@ class MainActivity : ComponentActivity() {
         }
         val edge = Photo.edge(this)
         frameEdge = edge
-        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge) }
+        val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.mark(this, "photo: edge=" + edge + " bytes=" + bytes.size)
         file.delete()
         Trace.mark(this, "describe: captured " + raw.size + " -> sent " + bytes.size)

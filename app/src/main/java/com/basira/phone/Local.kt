@@ -563,7 +563,9 @@ object Local {
             )
             // An empty answer on the GPU is a backend that cannot run this model: the same frame
             // is asked again on the CPU instead of being spoken as nothing.
-            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly) {
+            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly &&
+                kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false
+            ) {
                 cpuOnly = true
                 reset()
                 Trace.event(
@@ -578,6 +580,13 @@ object Local {
                 runCatching { conversation.close() }
             }
         } catch (t: Throwable) {
+            // A stop is not a failure. He pressed stop, or the screen went away, and the work was
+            // cancelled on purpose: counting that as an engine failure would mark the backend bad
+            // and reload the model for nothing.
+            if (t is kotlinx.coroutines.CancellationException) {
+                Trace.event(context, "model: stopped before an answer backend=" + backendUsed)
+                throw t
+            }
             Trace.event(
                 context,
                 "model: generation failed backend=" + backendUsed + " " + t.javaClass.simpleName +

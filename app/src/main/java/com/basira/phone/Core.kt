@@ -349,14 +349,16 @@ object Photo {
     }
 
     /** Downscales to [maxEdge] pixels on the long side and re-encodes at [quality]. */
-    fun shrink(jpeg: ByteArray, maxEdge: Int = 1024, quality: Int = 80): ByteArray {
+    fun shrink(jpeg: ByteArray, maxEdge: Int = 1024, quality: Int = 80, trace: Context? = null): ByteArray {
         return runCatching {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            // The largest decode that is still at or above the edge asked for, then one exact
+            // scale down. Halving until the decode fell *under* the edge is what left a 12 MP
+            // frame at 382x510 however large the edge was: the ladder jumps from 1020 to 510, so
+            // asking for 512 and asking for 768 gave the same picture.
             var sample = 1
-            // No larger than the edge asked for. Decoding at twice the edge and then scaling is
-            // what turned a photographed page into a 48 MB bitmap beside a 450M model.
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdge) sample *= 2
             val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
                 ?: return jpeg
@@ -370,6 +372,15 @@ object Photo {
                     true,
                 )
             } else decoded
+            // Before and after, measured: the size the camera gave and the size the model gets.
+            if (trace != null) {
+                Trace.event(
+                    trace,
+                    "photo: raw=" + bounds.outWidth + "x" + bounds.outHeight + " edge=" + maxEdge +
+                        " decoded=" + decoded.width + "x" + decoded.height +
+                        " out=" + scaled.width + "x" + scaled.height + " sample=" + sample,
+                )
+            }
             val out = java.io.ByteArrayOutputStream()
             scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
             if (scaled !== decoded) scaled.recycle()
