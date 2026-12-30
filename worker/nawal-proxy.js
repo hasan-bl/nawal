@@ -61,7 +61,64 @@ const KNOWN = {
   "1.1.98": { code: 115, size: 71722979, sha256: "3e6ce1c936f84f97b52b9f35f283d56164ebdf2ee6dcd0ed141650eaa5d09fa7" },
 };
 
+
+// Daily retention: reports are kept 30 days, and old counter rows are cleared so the
+// counters table cannot grow without bound. Recorded in "maintenance" before any work
+// starts, so a run that fails halfway still shows that the cron reached the worker.
+const REPORT_RETENTION_DAYS = 30;
+
+async function runMaintenance(env) {
+  if (!env.DB) return;
+  const now = new Date();
+  const day = damascusDay(now);
+  const cutoff = new Date(now.getTime() - REPORT_RETENTION_DAYS * 86400000).toISOString();
+  let rowId = null;
+  try {
+    const started = await env.DB.prepare(
+      "INSERT INTO maintenance (ts, day, reports_deleted, counters_deleted, addresses_cleared) VALUES (?, ?, 0, 0, 0)",
+    ).bind(now.toISOString(), day).run();
+    rowId = (started.meta && started.meta.last_row_id) || null;
+  } catch (error) {
+    rowId = null;
+  }
+  let reports = 0;
+  let counters = 0;
+  try {
+    const res = await env.DB.prepare("DELETE FROM reports WHERE created_at < ?").bind(cutoff).run();
+    reports = (res.meta && res.meta.changes) || 0;
+  } catch (error) {
+    // a purge that fails is retried tomorrow; it must never take the worker down
+  }
+  for (const sql of ["DELETE FROM rate_minute WHERE bucket < ?", "DELETE FROM reg_daily WHERE day < ?"]) {
+    try {
+      const res = await env.DB.prepare(sql).bind(day).run();
+      counters += (res.meta && res.meta.changes) || 0;
+    } catch (error) {
+      // table missing or locked: try again tomorrow
+    }
+  }
+  try {
+    const res = await env.DB.prepare("DELETE FROM usage_daily WHERE device_id LIKE 'ip:%'").run();
+    counters += (res.meta && res.meta.changes) || 0;
+  } catch (error) {
+    // same
+  }
+  if (rowId) {
+    try {
+      await env.DB.prepare("UPDATE maintenance SET reports_deleted = ?, counters_deleted = ? WHERE id = ?")
+        .bind(reports, counters, rowId)
+        .run();
+    } catch (error) {
+      // the row stays at zeros; the work itself already happened
+    }
+  }
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    await runMaintenance(env);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" || request.method === "HEAD") {
@@ -1018,8 +1075,8 @@ async function registerDevice(request, env) {
   const until = grant ? new Date(Date.now() + days * 86400000).toISOString() : null;
 
   await env.DB.prepare(
-    "INSERT INTO devices (id, token_hash, created_at, created_ip, units_per_day, units_until) VALUES (?, ?, ?, ?, ?, ?)",
-  ).bind(deviceId, tokenHash, now.toISOString(), ip, units, until).run();
+    "INSERT INTO devices (id, token_hash, created_at, units_per_day, units_until) VALUES (?, ?, ?, ?, ?)",
+  ).bind(deviceId, tokenHash, now.toISOString(), units, until).run();
 
   if (grant) {
     await env.DB.prepare("UPDATE codes SET used_by_device = ?, used_at = ? WHERE code_hash = ?")
