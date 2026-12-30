@@ -154,6 +154,11 @@ export default {
     if (request.method !== "POST") {
       return json({ error: "method" }, 405);
     }
+    if (url.pathname === "/islah/text") {
+      // The sibling worker (islah) asks for Arabic text help, on the same Gemini keys.
+      // Its own secret, its own counters, and the phone keeps first claim on the budget.
+      return serveIslahText(request, env);
+    }
     if (url.pathname === "/nawal/register") {
       return registerDevice(request, env);
     }
@@ -489,6 +494,18 @@ const CONFIG = {
   describeMaxBytes: 1_500_000,
   describeMs: 15_000,
   describeModelMs: 8_000,
+  // islah (the sibling worker): plain text in, plain text out, on the same Gemini keys.
+  islahPerDay: 150,
+  islahPerMinute: 20,
+  islahPromptChars: 8000,
+  islahSystemChars: 4000,
+  islahMaxTokens: 2048,
+  islahDefaultTokens: 800,
+  islahMs: 20_000,
+  islahModelMs: 9_000,
+  // The phone keeps first claim on the shared daily budget: below this many requests left,
+  // islah is refused and nothing is spent.
+  islahGlobalFloor: 300,
   // Reports: step traces and error/crash reports are counted apart, so a busy day of steps can
   // never use up the budget that carries a crash. Trace keeps its 400; an error report gets 200.
   tracePerDay: 400,
@@ -1751,3 +1768,218 @@ function sameSecret(given, expected) {
   return diff === 0;
 }
 
+function islahRate(detail, retryAfter) {
+  const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+  if (retryAfter) headers["retry-after"] = String(Math.max(1, Math.floor(retryAfter)));
+  return new Response(
+    JSON.stringify({ error: "rate", detail, retryAfterSeconds: retryAfter ? Math.floor(retryAfter) : null }),
+    { status: 429, headers },
+  );
+}
+
+function islahQuota(detail, retryAfter) {
+  const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+  if (retryAfter) headers["retry-after"] = String(Math.max(1, Math.floor(retryAfter)));
+  return new Response(
+    JSON.stringify({ error: "quota", detail, retryAfterSeconds: retryAfter ? Math.floor(retryAfter) : null }),
+    { status: 429, headers },
+  );
+}
+
+async function logIslah(env, started, promptChars, systemChars, tokensIn, tokensOut, model, status) {
+  try {
+    await env.DB.prepare(
+      "INSERT INTO islah_log (ts, prompt_chars, system_chars, tokens_in, tokens_out, model, status, ms) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(new Date().toISOString(), promptChars, systemChars, tokensIn, tokensOut, String(model || ""), String(status || ""), Date.now() - started)
+      .run();
+  } catch (error) {
+    // a missing log table must never fail an answer
+  }
+}
+
+async function serveIslahText(request, env) {
+  const noStore = { "cache-control": "no-store" };
+  if (request.method !== "POST") return json({ error: "method" }, 405, noStore);
+  if (!env.DB) return json({ error: "unavailable", detail: "no database" }, 503, noStore);
+
+  const accepted = [cleanSecret(env.ISLAH_KEY || "")].filter(Boolean);
+  if (!accepted.length) return json({ error: "unconfigured", detail: "ISLAH_KEY is not set" }, 503, noStore);
+  const given = cleanSecret(request.headers.get("x-islah-key") || "");
+  if (!accepted.some((key) => sameSecret(given, key))) {
+    return json({ error: "unauthorized" }, 401, noStore);
+  }
+
+  const declared = Number(request.headers.get("content-length") || "0");
+  if (declared > 64 * 1024) return json({ error: "too_large", detail: "body over 64 KB" }, 413, noStore);
+
+  let body = null;
+  try {
+    body = await request.json();
+  } catch (error) {
+    return json({ error: "bad_json" }, 400, noStore);
+  }
+  if (!body || typeof body !== "object") return json({ error: "bad_json" }, 400, noStore);
+
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const system = typeof body.system === "string" ? body.system.trim() : "";
+  if (!prompt) return json({ error: "bad_json", detail: "prompt is empty" }, 400, noStore);
+  const promptMax = cfg(env, "islahPromptChars");
+  const systemMax = cfg(env, "islahSystemChars");
+  if (prompt.length > promptMax) {
+    return json({ error: "too_large", detail: "prompt over " + promptMax + " characters" }, 413, noStore);
+  }
+  if (system.length > systemMax) {
+    return json({ error: "too_large", detail: "system over " + systemMax + " characters" }, 413, noStore);
+  }
+  const wanted = Number(body.maxTokens);
+  const maxTokens = Number.isFinite(wanted) && wanted > 0
+    ? Math.min(Math.floor(wanted), cfg(env, "islahMaxTokens"))
+    : cfg(env, "islahDefaultTokens");
+  const wantedTemp = Number(body.temperature);
+  const temperature = Number.isFinite(wantedTemp) && wantedTemp >= 0 && wantedTemp <= 2 ? wantedTemp : 0;
+
+  // An optional model name, from the same three the worker already knows. Absent means the
+  // fixed order below, exactly as before; a name outside the list is refused rather than
+  // quietly replaced, so the caller never thinks it chose a model it did not get.
+  let requested = "";
+  if (body.model !== undefined && body.model !== null && String(body.model).trim() !== "") {
+    requested = String(body.model).trim();
+    if (!MODELS.includes(requested)) {
+      return json({ error: "bad_model", detail: "model must be one of: " + MODELS.join(", ") }, 400, noStore);
+    }
+  }
+
+  const now = new Date();
+  const day = damascusDay(now);
+  const started = Date.now();
+
+  // Per minute, on a key of its own.
+  const bucket = minuteBucket(now);
+  await env.DB.prepare(
+    "INSERT INTO rate_minute (bucket, device_id, count) VALUES (?, ?, 0) ON CONFLICT(bucket, device_id) DO NOTHING",
+  ).bind(bucket, "islah:min").run();
+  const rate = await env.DB.prepare(
+    "UPDATE rate_minute SET count = count + 1 WHERE bucket = ? AND device_id = ? RETURNING count",
+  ).bind(bucket, "islah:min").first();
+  if (rate && Number(rate.count) > cfg(env, "islahPerMinute")) {
+    return islahRate("طلبات كثيرة بسرعة. الحد " + cfg(env, "islahPerMinute") + " في الدقيقة.", 60);
+  }
+
+  // The phone's share is read first, and nothing is spent while it is short.
+  const spent = await env.DB.prepare(
+    "SELECT requests, tokens_in, tokens_out FROM global_daily WHERE day = ?",
+  ).bind(day).first();
+  const usedRequests = spent ? Number(spent.requests) || 0 : 0;
+  const usedTokens = spent ? (Number(spent.tokens_in) || 0) + (Number(spent.tokens_out) || 0) : 0;
+  const requestsLeft = cfg(env, "globalRequests") - usedRequests;
+  const tokensLeft = cfg(env, "globalTokens") - usedTokens;
+  if (requestsLeft < cfg(env, "islahGlobalFloor") || tokensLeft <= 0) {
+    return islahQuota(
+      "الحصة المشتركة أوشكت على الانتهاء (بقي " + Math.max(0, requestsLeft) + " طلباً). نوال أولاً.",
+      secondsToMidnight(now),
+    );
+  }
+
+  // islah's own daily counter, apart from every other counter in the database.
+  const allowed = await bumpCounter(env, day, "islah:day", cfg(env, "islahPerDay"));
+  if (!allowed) {
+    return islahQuota("خلصت حصة islah اليومية (" + cfg(env, "islahPerDay") + " طلباً).", secondsToMidnight(now));
+  }
+
+  const global = await env.DB.prepare(
+    "INSERT INTO global_daily (day, requests, tokens_in, tokens_out) VALUES (?, 1, 0, 0) " +
+      "ON CONFLICT(day) DO UPDATE SET requests = requests + 1 " +
+      "WHERE requests < ? AND (tokens_in + tokens_out) < ?",
+  ).bind(day, cfg(env, "globalRequests"), cfg(env, "globalTokens")).run();
+  if (!global.meta || global.meta.changes === 0) {
+    return islahQuota("وصلت الخدمة حدّها اليومي.", secondsToMidnight(now));
+  }
+
+  const parts = [{ text: prompt }];
+  const payload = JSON.stringify({
+    contents: [{ role: "user", parts }],
+    ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+    generationConfig: { temperature, maxOutputTokens: maxTokens },
+  });
+
+  const keys = apiKeys(env);
+  if (!keys.length) {
+    await logIslah(env, started, prompt.length, system.length, 0, 0, "", "unconfigured");
+    return json({ error: "unavailable", detail: "no Gemini key configured" }, 503, noStore);
+  }
+  const ids = [];
+  for (const key of keys) ids.push(await keyId(key));
+  const cooled = await activeCooldowns(env);
+  const totalMs = cfg(env, "islahMs");
+  const modelMs = cfg(env, "islahModelMs");
+  const left = () => totalMs - (Date.now() - started);
+  const attempts = [];
+  let last = "no attempt";
+  // The model the caller asked for goes first; the fixed order follows as the fallback, so a
+  // 404 or a 429 on it still ends with an answer from one of the other two.
+  const order = requested ? [requested, ...MODELS.filter((name) => name !== requested)] : MODELS;
+
+  for (const model of order) {
+    let usable = false;
+    for (let k = 0; k < keys.length; k += 1) {
+      if (!cooled.has(ids[k] + "|" + model)) {
+        usable = true;
+        break;
+      }
+    }
+    if (!usable) {
+      attempts.push({ model, version: "-", status: 0, detail: "every key cooling down" });
+      continue;
+    }
+    for (const version of API_VERSIONS) {
+      if (left() < 1_200) break;
+      for (let k = 0; k < keys.length; k += 1) {
+        if (left() < 1_200) break;
+        if (cooled.has(ids[k] + "|" + model)) continue;
+        const budget = Math.min(modelMs, left());
+        const attempt = await callGemini(env, version, keys[k], model, payload, budget);
+        if (attempt.ok) {
+          await recordModelOk(env, model);
+          const usage = attempt.usage || {};
+          const tin = Number(usage.promptTokenCount || 0);
+          const tout = Number(usage.candidatesTokenCount || 0);
+          try {
+            if (tin || tout) {
+              await env.DB.prepare(
+                "UPDATE global_daily SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ? WHERE day = ?",
+              ).bind(tin, tout, day).run();
+            }
+          } catch (error) {
+            // accounting must never fail the answer the caller is waiting for
+          }
+          await logIslah(env, started, prompt.length, system.length, tin, tout, model, "ok");
+          return json({ text: attempt.text, model, usage }, 200, noStore);
+        }
+        attempts.push({ model, version, key: k + 1, status: attempt.status, detail: attempt.detail });
+        last = model + " " + attempt.status + ": " + attempt.detail;
+        if (attempt.status === 400) break;
+        if (attempt.status === 401 || attempt.status === 403) {
+          cooled.add(ids[k] + "|" + model);
+          await coolDown(env, ids[k], model, new Date(Date.now() + 3_600_000).toISOString(), "key rejected " + attempt.status);
+          continue;
+        }
+        if (attempt.status === 429) {
+          cooled.add(ids[k] + "|" + model);
+          await coolDown(env, ids[k], model, coolUntil(attempt.detail), "quota " + attempt.status);
+          await recordModelLimit(env, model, attempt.detail);
+          continue;
+        }
+      }
+    }
+  }
+
+  const timedOut = left() < 1_500;
+  await logIslah(env, started, prompt.length, system.length, 0, 0, "", timedOut ? "timeout" : "upstream");
+  return json(
+    { error: timedOut ? "timeout" : "upstream", detail: last, attempts: attempts.slice(-6) },
+    timedOut ? 504 : 502,
+    noStore,
+  );
+}
