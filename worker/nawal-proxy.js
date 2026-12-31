@@ -508,7 +508,7 @@ const CONFIG = {
   islahGlobalFloor: 300,
   // Reports: step traces and error/crash reports are counted apart, so a busy day of steps can
   // never use up the budget that carries a crash. Trace keeps its 400; an error report gets 200.
-  tracePerDay: 400,
+  tracePerDay: 4000,
   errorReportsPerDay: 200,
 };
 
