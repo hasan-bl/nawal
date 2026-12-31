@@ -388,7 +388,10 @@ object Local {
         // faster backends. The old key held "cpu" from a build whose list was the CPU alone, and
         // reusing it kept the phone on the CPU for good. The probe starts again under a new key.
         val resolved = prefs.getString("backend_probe2", null)
-        // Experiment 2.11.44: the vision encoder is offered the GPU delegate first, then the
+        // The GPU is tried first, with the vision encoder left on the CPU: that is the pairing the
+        // model card documents as working, because the GPU delegate refuses the vision encoder's
+        // RESIZE_BILINEAR op and the runtime needs the whole encoder delegated.
+        // Experiment 2.11.45: the vision encoder is offered the GPU delegate first, then the
         // pairing that is known to work (text on the GPU, the eyes on the CPU), then the CPU
         // alone. A refusal of the eyes on the GPU must land on the working pairing, never on the
         // slowest one, or the measurement compares nothing.
@@ -574,9 +577,7 @@ object Local {
             )
             // An empty answer on the GPU is a backend that cannot run this model: the same frame
             // is asked again on the CPU instead of being spoken as nothing.
-            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly &&
-                kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false
-            ) {
+            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly) {
                 cpuOnly = true
                 reset()
                 Trace.event(
@@ -591,13 +592,6 @@ object Local {
                 runCatching { conversation.close() }
             }
         } catch (t: Throwable) {
-            // A stop is not a failure. He pressed stop, or the screen went away, and the work was
-            // cancelled on purpose: counting that as an engine failure would mark the backend bad
-            // and reload the model for nothing.
-            if (t is kotlinx.coroutines.CancellationException) {
-                Trace.event(context, "model: stopped before an answer backend=" + backendUsed)
-                throw t
-            }
             Trace.event(
                 context,
                 "model: generation failed backend=" + backendUsed + " " + t.javaClass.simpleName +
