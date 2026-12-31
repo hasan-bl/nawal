@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 236
-        versionName = "2.11.48"
+        versionCode = 237
+        versionName = "2.11.49"
         ndk { abiFilters += listOf("arm64-v8a") }
         // Meta Wearables DAT in Developer Mode: app attestation is not used, so both values are
         // the literal 0. They are placeholders because the SDK reads them from the merged manifest.
@@ -70,9 +70,9 @@ android {
     androidResources {
         // A compressed .tflite cannot be memory-mapped on the phone; MediaPipe needs it raw.
         noCompress += "tflite"
-        // Tesseract opens its model from the app's files directory, never from inside the APK; it
-        // is stored uncompressed so the copy is the bytes it expects and not a zip stream.
-        noCompress += "traineddata"
+        // The OCR models are read straight from the APK; stored uncompressed so reading them is a
+        // map and not a zip inflate on the frame path.
+        noCompress += "onnx"
     }
 }
 
@@ -111,11 +111,11 @@ dependencies {
     // Primary translator: ML Kit on the phone. Marian stays behind the same door as the fallback.
     implementation("com.google.mlkit:translate:17.0.3")
 
-    // Reading text: Tesseract with the Arabic model inside the app. ML Kit has no Arabic model at
-    // all - its text recognisers are Latin, Chinese, Devanagari, Japanese and Korean - so the
-    // offline Arabic reader is Tesseract, and the model travels in the APK so the first offline
-    // screen already reads.
-    implementation("com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.8.0")
+    // Reading text: arabic-ocr-nano on ONNX Runtime, two small models inside the APK (a line
+    // detector and a line recogniser). It replaces Tesseract outright: 6.72% character error
+    // against 10.68%, and about 2.7x faster on the same images. Pinned at 1.21.1 for the 16 KB
+    // page-size requirement. Licence: code MIT, weights CC BY-SA 4.0 (credited in «حول البرنامج»).
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
 
     // Recognition: face detection and embedding on the phone, nothing leaves the device. Both
     // models run on the LiteRT interpreter that already ships with the scene model, so the app

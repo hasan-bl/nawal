@@ -1,0 +1,501 @@
+package com.basira.phone
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import java.io.File
+import java.nio.FloatBuffer
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Reading printed Arabic with arabic-ocr-nano, on the phone, with no network.
+ *
+ * Two small ONNX models: one finds the lines on a page, the other reads a single line. They replace
+ * Tesseract, so there is no second engine behind them: every failure has to end in a sentence he can
+ * act on, never in silence and never in a line of nonsense.
+ *
+ * The pipeline is the model author's own, ported as it is: the detector works at half resolution and
+ * marks the core of each line, then every ink pixel joins its nearest core; the recogniser reads a
+ * line as an image scanned left to right, which for Arabic means the text comes back reversed, so the
+ * sequence is turned round and the digits and Latin words inside it are turned back again.
+ */
+object OnnxOcr {
+
+    private const val DET_ASSET = "det.onnx"
+    private const val REC_ASSET = "rec.onnx"
+    // The smaller quantised pair: the «أسرع» choice, same pipeline, less memory and less time.
+    private const val DET_FAST_ASSET = "det.int8.onnx"
+    private const val REC_FAST_ASSET = "rec.int8.onnx"
+
+    /** The detector's own working height. The reference pipeline uses this and nothing else. */
+    private const val DET_H = 1024
+
+    /** A photo's long side, capped before anything else runs: no upscaling, ever. */
+    const val MAX_EDGE = 2048
+
+    /** The recogniser's line height. */
+    private const val REC_H = 32
+
+    private const val CORE_THR = 0.5f
+    private const val FULL_THR = 0.5f
+    private const val CORE_CONF = 0.8f
+    private const val MIN_H_RATIO = 0.5f
+    private const val REACH = 0.75f
+    private const val GROW_LIMIT = 64
+
+    private val lock = Any()
+    private var env: OrtEnvironment? = null
+    private var det: OrtSession? = null
+    private var rec: OrtSession? = null
+    private var fast = false
+
+    fun ready(): Boolean = synchronized(lock) { det != null && rec != null }
+
+    /** Loads both models from the APK. Safe to call on every read: it loads once. */
+    fun warm(context: Context): Boolean = synchronized(lock) {
+        val wantFast = Ocr.quality(context) == Ocr.FAST
+        if (det != null && rec != null && wantFast == fast) return true
+        // A different pair of weights: the old sessions are closed, not kept beside them.
+        runCatching { det?.close() }
+        runCatching { rec?.close() }
+        det = null
+        rec = null
+        runCatching {
+            val environment = env ?: OrtEnvironment.getEnvironment().also { env = it }
+            val detName = if (wantFast) DET_FAST_ASSET else DET_ASSET
+            val recName = if (wantFast) REC_FAST_ASSET else REC_ASSET
+            det = environment.createSession(assetBytes(context, detName), OrtSession.SessionOptions())
+            rec = environment.createSession(assetBytes(context, recName), OrtSession.SessionOptions())
+            fast = wantFast
+            Trace.event(context, "ocr: nano ready fast=" + wantFast + " det=" + assetSize(context, detName) + " rec=" + assetSize(context, recName))
+            true
+        }.getOrElse { failure ->
+            Trace.event(context, "ocr: nano load failed " + failure.javaClass.simpleName + ": " + (failure.message ?: "").take(80))
+            false
+        }
+    }
+
+    private fun assetBytes(context: Context, name: String): ByteArray =
+        context.assets.open(name).use { it.readBytes() }
+
+    private fun assetSize(context: Context, name: String): Long = runCatching {
+        context.assets.openFd(name).use { it.length }
+    }.getOrDefault(0L)
+
+    /**
+     * The text on this image, line by line, top to bottom. Null only when the models are not there:
+     * an empty string means the models ran and found nothing to read, which is a different thing and
+     * is said differently.
+     */
+    fun read(context: Context, gray: ByteArray, width: Int, height: Int): String? {
+        if (!warm(context)) return null
+        val started = System.currentTimeMillis()
+        val boxes = runCatching { boxes(context, gray, width, height) }
+            .getOrElse { failure ->
+                Trace.event(context, "ocr: detect failed " + failure.javaClass.simpleName)
+                return null
+            }
+        if (boxes.isEmpty()) {
+            Trace.event(context, "ocr: nothing found size=" + width + "x" + height + " ms=" + (System.currentTimeMillis() - started))
+            return ""
+        }
+        val lines = runCatching { readLines(context, gray, width, height, boxes) }
+            .getOrElse { failure ->
+                Trace.event(context, "ocr: read failed " + failure.javaClass.simpleName)
+                return null
+            }
+        Trace.event(
+            context,
+            "ocr: nano lines=" + lines.size + " chars=" + lines.sumOf { it.length } +
+                " size=" + width + "x" + height + " ms=" + (System.currentTimeMillis() - started),
+        )
+        return lines.filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    // ---- detection -------------------------------------------------------------------------
+
+    private data class Box(val l: Int, val t: Int, val r: Int, val b: Int)
+
+    private fun boxes(context: Context, gray: ByteArray, width: Int, height: Int): List<Box> {
+        val session = det ?: return emptyList()
+        // A wide strip is padded below to a page-like shape, so the scale stays the one the detector
+        // was trained on. Everything else goes in as it is.
+        var h = height
+        var w = width
+        var pixels = gray
+        if (w > 1.4 * h) {
+            val padded = ((w / 1.4).toInt()) + 1
+            val out = ByteArray(w * padded)
+            java.util.Arrays.fill(out, 255.toByte())
+            for (y in 0 until h) System.arraycopy(gray, y * w, out, y * w, w)
+            pixels = out
+            h = padded
+        }
+        val r = DET_H.toFloat() / h
+        val dw = max(16, (w * r).roundToInt())
+        val scaled = resizeGray(pixels, w, h, dw, DET_H)
+        val padH = DET_H
+        val padW = dw + ((-dw) % 16)
+        val input = FloatArray(padW * padH)
+        java.util.Arrays.fill(input, 255f / 255f)
+        for (y in 0 until padH) {
+            for (x in 0 until padW) {
+                val value = if (x < dw) (255 - (scaled[y * dw + x].toInt() and 0xFF)) else 255
+                input[y * padW + x] = value / 255f
+            }
+        }
+        val shape = longArrayOf(1, 1, padH.toLong(), padW.toLong())
+        val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape)
+        val result = session.run(mapOf("image" to tensor))
+        tensor.close()
+        val out = result[0] as OnnxTensor
+        val dims = out.info.shape // [1, 2, h/2, w/2]
+        val ch = dims[1].toInt()
+        val oh = dims[2].toInt()
+        val ow = dims[3].toInt()
+        val flat = out.floatBuffer
+        val logits = FloatArray(ch * oh * ow)
+        flat.get(logits)
+        result.close()
+        if (ch < 2) {
+            Trace.event(context, "ocr: detector has " + ch + " channels, this build needs two")
+            return emptyList()
+        }
+        // sigmoid, one channel at a time
+        val core = FloatArray(oh * ow)
+        val full = FloatArray(oh * ow)
+        for (i in 0 until oh * ow) {
+            core[i] = sigmoid(logits[i])
+            full[i] = sigmoid(logits[oh * ow + i])
+        }
+        return grownBoxes(context, core, full, oh, ow, r, width, height)
+    }
+
+    private fun sigmoid(x: Float): Float = (1.0 / (1.0 + Math.exp(-x.toDouble()))).toFloat()
+
+    /**
+     * Cores, their mean probability, then every ink pixel joining its nearest core. This is the
+     * model's own post-processing: a core is the middle of a line, so the pixels above and below it
+     * belong to that line and not to its neighbour.
+     */
+    private fun grownBoxes(
+        context: Context,
+        core: FloatArray,
+        full: FloatArray,
+        oh: Int,
+        ow: Int,
+        r: Float,
+        width: Int,
+        height: Int,
+    ): List<Box> {
+        val labels = IntArray(oh * ow)
+        var next = 0
+        val stack = IntArray(oh * ow)
+        val areas = ArrayList<Int>()
+        val sums = ArrayList<Double>()
+        val stats = ArrayList<IntArray>() // l,t,r,b
+        for (start in 0 until oh * ow) {
+            if (labels[start] != 0 || core[start] <= CORE_THR) continue
+            next++
+            var top = oh
+            var bottom = -1
+            var left = ow
+            var right = -1
+            var area = 0
+            var sum = 0.0
+            var sp = 0
+            stack[sp++] = start
+            labels[start] = next
+            while (sp > 0) {
+                val index = stack[--sp]
+                val x = index % ow
+                val y = index / ow
+                area++
+                sum += core[index]
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                if (x < left) left = x
+                if (x > right) right = x
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = x + dx
+                        val ny = y + dy
+                        if (nx < 0 || ny < 0 || nx >= ow || ny >= oh) continue
+                        val n = ny * ow + nx
+                        if (labels[n] == 0 && core[n] > CORE_THR) {
+                            labels[n] = next
+                            stack[sp++] = n
+                        }
+                    }
+                }
+            }
+            areas.add(area)
+            sums.add(sum)
+            stats.add(intArrayOf(left, top, right, bottom))
+        }
+        if (next == 0) return emptyList()
+        // The median height of the wide cores, the same reference the model uses.
+        val heights = ArrayList<Int>()
+        for (i in 0 until next) {
+            val s = stats[i]
+            val bw = s[2] - s[0] + 1
+            val bh = s[3] - s[1] + 1
+            if (bw > 4 * bh) heights.add(bh)
+        }
+        val median = if (heights.isEmpty()) 0.0 else heights.sorted()[heights.size / 2].toDouble()
+        for (i in 0 until next) {
+            val mean = sums[i] / max(1, areas[i])
+            val s = stats[i]
+            val bh = s[3] - s[1] + 1
+            if (mean < CORE_CONF || (median > 0 && bh < MIN_H_RATIO * median)) {
+                val label = i + 1
+                for (p in labels.indices) if (labels[p] == label) labels[p] = 0
+            }
+        }
+        // Nearest core for every pixel: a breadth-first walk out from all cores at once, inside the
+        // line mask and no further than the model allows.
+        val owner = IntArray(oh * ow)
+        System.arraycopy(labels, 0, owner, 0, labels.size)
+        val dist = IntArray(oh * ow) { if (labels[it] != 0) 0 else Int.MAX_VALUE }
+        val queue = IntArray(oh * ow)
+        var head = 0
+        var tail = 0
+        for (i in 0 until oh * ow) if (labels[i] != 0) queue[tail++] = i
+        while (head < tail) {
+            val index = queue[head++]
+            val x = index % ow
+            val y = index / ow
+            val d = dist[index]
+            if (d >= GROW_LIMIT) continue
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx < 0 || ny < 0 || nx >= ow || ny >= oh) continue
+                    val n = ny * ow + nx
+                    if (full[n] <= FULL_THR && owner[n] == 0) continue
+                    if (dist[n] <= d + 1) continue
+                    dist[n] = d + 1
+                    owner[n] = owner[index]
+                    queue[tail++] = n
+                }
+            }
+        }
+        // Bounding box of each grown region, with the model's own reach limit around its core.
+        val bounds = HashMap<Int, IntArray>()
+        for (index in 0 until oh * ow) {
+            val label = owner[index]
+            if (label == 0) continue
+            val s = stats[label - 1]
+            val x = index % ow
+            val y = index / ow
+            val coreH = s[3] - s[1] + 1
+            val margin = (REACH * coreH).roundToInt()
+            if (y < s[1] - margin || y >= s[3] + margin) continue
+            if (x < s[0] - 2 * coreH || x >= s[2] + 2 * coreH) continue
+            val box = bounds.getOrPut(label) { intArrayOf(ow, oh, -1, -1) }
+            if (x < box[0]) box[0] = x
+            if (y < box[1]) box[1] = y
+            if (x > box[2]) box[2] = x
+            if (y > box[3]) box[3] = y
+        }
+        val scale = 2f / r
+        val boxes = ArrayList<Box>()
+        for ((_, box) in bounds) {
+            val l = (box[0] * scale).toInt().coerceIn(0, width)
+            val t = (box[1] * scale).toInt().coerceIn(0, height)
+            val rr = ((box[2] + 1) * scale).toInt().coerceIn(0, width)
+            val bb = ((box[3] + 1) * scale).toInt().coerceIn(0, height)
+            if (rr - l < 6 || bb - t < 6) continue
+            boxes.add(Box(l, t, rr, bb))
+        }
+        Trace.event(context, "ocr: cores=" + next + " boxes=" + boxes.size)
+        return orderTopDown(boxes)
+    }
+
+    /** Reading order for the app's use: top to bottom, right to left inside a line. */
+    private fun orderTopDown(boxes: List<Box>): List<Box> {
+        val sorted = boxes.sortedBy { (it.t + it.b) / 2 }
+        val rows = ArrayList<MutableList<Box>>()
+        for (box in sorted) {
+            val row = rows.lastOrNull()
+            if (row != null) {
+                val top = row.minOf { it.t }
+                val bottom = row.maxOf { it.b }
+                val overlap = min(bottom, box.b) - max(top, box.t)
+                if (overlap > 0.5 * min(bottom - top, box.b - box.t)) {
+                    row.add(box)
+                    continue
+                }
+            }
+            rows.add(mutableListOf(box))
+        }
+        return rows.flatMap { row -> row.sortedByDescending { it.l } }
+    }
+
+    // ---- recognition -----------------------------------------------------------------------
+
+    private fun readLines(
+        context: Context,
+        gray: ByteArray,
+        width: Int,
+        height: Int,
+        boxes: List<Box>,
+    ): List<String> {
+        val session = rec ?: return emptyList()
+        val crops = ArrayList<ByteArray>()
+        val cropW = ArrayList<Int>()
+        val cropH = ArrayList<Int>()
+        for (box in boxes) {
+            val l = box.l.coerceIn(0, width - 1)
+            val r = box.r.coerceIn(l + 1, width)
+            val t = box.t.coerceIn(0, height - 1)
+            val b = box.b.coerceIn(t + 1, height)
+            val cw = r - l
+            val chh = b - t
+            val crop = ByteArray(cw * chh)
+            for (y in 0 until chh) {
+                System.arraycopy(gray, (t + y) * width + l, crop, y * cw, cw)
+            }
+            // The recogniser was trained on lines of one height, so every crop is brought to it.
+            val w32 = max(8, (cw * REC_H.toFloat() / chh).roundToInt())
+            val scaled = resizeGray(crop, cw, chh, w32, REC_H)
+            val tight = trimRows(scaled, w32, REC_H)
+            crops.add(tight)
+            cropW.add(w32)
+            cropH.add(REC_H)
+        }
+        if (crops.isEmpty()) return emptyList()
+        val batchW = ((crops.maxOf { it.size / REC_H } + 3) / 4) * 4
+        val n = crops.size
+        val data = FloatArray(n * REC_H * batchW)
+        for (k in 0 until n) {
+            val cw = cropW[k]
+            val base = k * REC_H * batchW
+            for (y in 0 until REC_H) {
+                for (x in 0 until batchW) {
+                    val value = if (x < cw) 255 - (crops[k][y * cw + x].toInt() and 0xFF) else 0
+                    data[base + y * batchW + x] = value / 255f
+                }
+            }
+        }
+        val tensor = OnnxTensor.createTensor(
+            env,
+            FloatBuffer.wrap(data),
+            longArrayOf(n.toLong(), 1, REC_H.toLong(), batchW.toLong()),
+        )
+        val result = session.run(mapOf("lines" to tensor))
+        tensor.close()
+        val out = result[0] as OnnxTensor
+        val dims = out.info.shape
+        val steps = dims[1].toInt()
+        val vocab = dims[2].toInt()
+        val logits = FloatArray(n * steps * vocab)
+        out.floatBuffer.get(logits)
+        result.close()
+        val texts = ArrayList<String>(n)
+        for (k in 0 until n) {
+            val frames = cropW[k] / 2
+            val ids = ArrayList<Int>()
+            var last = -1
+            val base = k * steps * vocab
+            for (f in 0 until min(frames, steps)) {
+                var best = 0
+                var bestValue = Float.NEGATIVE_INFINITY
+                for (v in 0 until vocab) {
+                    val value = logits[base + f * vocab + v]
+                    if (value > bestValue) {
+                        bestValue = value
+                        best = v
+                    }
+                }
+                if (best != 0 && best != last) ids.add(best)
+                last = best
+            }
+            texts.add(decode(ids))
+        }
+        return texts
+    }
+
+    /**
+     * The line as it reads.
+     *
+     * The model is given the line flipped, so the ids arrive in the order of the flipped image: the
+     * whole sequence is turned round, and then every run of digits or Latin is turned round once more,
+     * because those read left to right in the original too.
+     */
+    fun decode(ids: List<Int>): String {
+        if (ids.isEmpty()) return ""
+        val reversed = ids.reversed()
+        val out = StringBuilder()
+        var i = 0
+        while (i < reversed.size) {
+            val id = reversed[i]
+            val ltr = id in 0 until OcrCharset.LTR.size && OcrCharset.LTR[id]
+            if (ltr) {
+                var j = i
+                while (j < reversed.size && reversed[j] in 0 until OcrCharset.LTR.size && OcrCharset.LTR[reversed[j]]) j++
+                for (k in j - 1 downTo i) out.append(OcrCharset.TEXT[reversed[k]])
+                i = j
+            } else {
+                out.append(OcrCharset.TEXT[id])
+                i++
+            }
+        }
+        return out.toString().trim()
+    }
+
+    // ---- pixels ----------------------------------------------------------------------------
+
+    /** Area-averaged grayscale resize: the same shape the reference pipeline uses. */
+    fun resizeGray(src: ByteArray, sw: Int, sh: Int, dw: Int, dh: Int): ByteArray {
+        if (sw == dw && sh == dh) return src.copyOf()
+        val out = ByteArray(dw * dh)
+        for (y in 0 until dh) {
+            val sy0 = y * sh / dh
+            val sy1 = max(sy0 + 1, (y + 1) * sh / dh)
+            for (x in 0 until dw) {
+                val sx0 = x * sw / dw
+                val sx1 = max(sx0 + 1, (x + 1) * sw / dw)
+                var sum = 0
+                var count = 0
+                for (sy in sy0 until min(sy1, sh)) {
+                    val row = sy * sw
+                    for (sx in sx0 until min(sx1, sw)) {
+                        sum += src[row + sx].toInt() and 0xFF
+                        count++
+                    }
+                }
+                out[y * dw + x] = (if (count == 0) 255 else sum / count).toByte()
+            }
+        }
+        return out
+    }
+
+    /** Rows above and below the ink are cut off: a line fills its box, a page does not. */
+    private fun trimRows(line: ByteArray, w: Int, h: Int): ByteArray {
+        var top = -1
+        var bottom = -1
+        for (y in 0 until h) {
+            var ink = 0
+            for (x in 0 until w) if ((line[y * w + x].toInt() and 0xFF) < 160) ink++
+            if (ink >= 1) {
+                if (top < 0) top = y
+                bottom = y
+            }
+        }
+        if (top < 0 || bottom <= top) return line
+        if (top == 0 && bottom == h - 1) return line
+        val out = ByteArray(w * (bottom - top + 1))
+        System.arraycopy(line, top * w, out, 0, out.size)
+        return out
+    }
+
+    /** The line images the recogniser sees, for the trace: cheap to describe, never spoken. */
+    fun summary(context: Context): String = "nano det=" + (det != null) + " rec=" + (rec != null)
+}

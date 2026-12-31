@@ -1877,6 +1877,18 @@ class MainActivity : ComponentActivity() {
                         "ويعمل بلا إنترنت. صُنع ليكون صديقاً لمن يستخدم قارئ الشاشة."
                 },
             )
+            // The credit the licence asks for: the reading engine is someone else's work, CC BY-SA
+            // 4.0 weights, and his app names it where he can hear it.
+            Text(
+                text = "قراءة النص تستخدم نموذج arabic-ocr-nano، كوده برخصة MIT وأوزانه برخصة " +
+                    "CC BY-SA 4.0.",
+                color = Color.White,
+                fontSize = 18.sp,
+                modifier = Modifier.semantics {
+                    contentDescription = "قراءة النص تستخدم نموذج arabic أو سي آر نانو، " +
+                        "كوده برخصة إم آي تي وأوزانه برخصة سي سي باي إس إيه أربعة."
+                },
+            )
             Text(
                 text = "للتواصل مع المسؤول عن التطبيق، أو للإبلاغ عن مشكلة أو اقتراح:",
                 color = Color.White,
