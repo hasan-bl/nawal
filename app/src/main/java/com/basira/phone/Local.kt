@@ -19,6 +19,34 @@ import java.security.MessageDigest
  */
 object Local {
 
+    /**
+     * One executor's numbers, flattened into something a log line can hold: the module, the
+     * latencies in milliseconds, and whatever metrics it reports. Substats are named too, because
+     * the vision encoder is a sub-executor of the pipeline and its time is the one we are chasing.
+     */
+    private fun describeStats(stats: com.google.ai.edge.litertlm.ExecutorStats, depth: Int = 0): String {
+        val out = StringBuilder()
+        val name = runCatching { stats.moduleName }.getOrDefault("?")
+        out.append("[").append(name)
+        val lat = runCatching { stats.latenciesInMicroseconds }.getOrDefault(emptyMap())
+        lat.entries.take(6).forEach { (key, micros) ->
+            out.append(" ").append(key).append("=")
+                .append(String.format(java.util.Locale.US, "%.1fms", micros / 1000.0))
+        }
+        val metrics = runCatching { stats.metrics }.getOrDefault(emptyMap())
+        metrics.entries.take(4).forEach { (key, value) ->
+            out.append(" ").append(key).append("=")
+                .append(String.format(java.util.Locale.US, "%.2f", value))
+        }
+        out.append("]")
+        if (depth < 2) {
+            runCatching { stats.substats }.getOrDefault(emptyList()).forEach { sub ->
+                out.append(" ").append(describeStats(sub, depth + 1))
+            }
+        }
+        return out.toString()
+    }
+
     /** One on-device model: the files, the hashes, and the instruction it was written for. */
     data class Model(
         val id: String,
@@ -565,7 +593,12 @@ object Local {
             var chunks = 0
             var emitted = 0
             var firstPieceMs = -1L
+            // The engine reports, with each message, what each executor spent: the vision encoder,
+            // the prefill pass, the decoder. Taken from the messages we already receive, so the
+            // measurement costs nothing and the description does not slow down by a millisecond.
+            var engineStats: com.google.ai.edge.litertlm.ExecutorStats? = null
             conversation.sendMessageStream(contents).collect { message ->
+                runCatching { message.executorStats }.getOrNull()?.let { engineStats = it }
                 if (firstMs < 0) firstMs = System.currentTimeMillis() - startedAt
                 chunks++
                 builder.append(
@@ -592,6 +625,9 @@ object Local {
                 runCatching { onSentence(rest, true) }
             }
             if (firstPieceMs >= 0) Trace.mark(context, "model: first piece at=" + firstPieceMs + "ms")
+            // One line per frame, saying where the time went. The keys are the engine's own, so the
+            // first device log names them and the next build can read the one that matters.
+            engineStats?.let { Trace.event(context, "local: stats " + describeStats(it)) }
             val text = Arabic.stripOpener(whole.trim())
             val total = System.currentTimeMillis() - startedAt
             val perChunk = if (chunks > 0) total / chunks else 0L
