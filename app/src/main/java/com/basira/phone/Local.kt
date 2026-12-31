@@ -182,8 +182,9 @@ object Local {
     // more the longer it talks, and the invention is what he complains about. Short is the most
     // important thing first, one or two sentences, no filler, nothing it cannot see.
     const val PROMPT_SHORT = "بالعربية فقط. أهمّ شيء أولاً، في جملة أو جملتين قصيرتين، بلا حشو. " +
-        "اذكر فقط ما تراه واضحاً أمامك. لا تسمِّ شيئاً لا تراه بوضوح، ولا تخمّن، " +
-        "ولا تذكر شخصاً بلا وجه ظاهر. إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
+        "اذكر فقط ما تراه واضحاً أمامك، ولا تسمِّ ما لا تراه بوضوح: لا نوع حيوان، ولا نوع الثياب، " +
+        "ولا شيئاً في يد أحد، ولا تذكر شخصاً بلا وجه ظاهر. " +
+        "إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
 
     /**
      * The same frame, asked about instead of described: his search.
@@ -194,9 +195,17 @@ object Local {
     const val PROMPT_QUESTION = "\u0623\u0646\u062a \u062a\u0635\u0641 \u0635\u0648\u0631\u0629 \u0644\u0631\u062c\u0644 \u0623\u0639\u0645\u0649. \u0633\u0624\u0627\u0644\u0647: "
     // Detailed is capped on purpose: a small model invents more the longer it talks, so this asks
     // for two short sentences and nothing else.
-    const val PROMPT_DETAILED = "أجب بالعربية فقط. جملتان قصيرتان كحد أقصى، أهمّ شيء أولاً، بلا حشو. " +
-        "اذكر فقط ما تراه واضحاً: الشيء وأين هو. لا تسمِّ شيئاً لا تراه بوضوح، " +
-        "ولا تخمّن أشخاصاً أو ألواناً أو تفاصيل. إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
+    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث قصيرة: ما أمامك، " +
+        "والأشخاص والأشياء الرئيسية، والمكان. اذكر فقط ما تراه واضحاً أمامك، ولا تخمّن، " +
+        "ولا تسمِّ ما لا تراه بوضوح: لا نوع حيوان، ولا نوع الثياب، ولا شيئاً في يد أحد، " +
+        "ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين. لا تبدأ بـ«الشيء هو». " +
+        "إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
+
+    /** The second question, when the first answer was a refusal or our own instruction echoed. */
+    const val PROMPT_RETRY_FULL = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث: ما أمامك، " +
+        "والأشخاص والأشياء الرئيسية، والمكان. لا تقل إنك لا تستطيع، ولا تبدأ بـ«الشيء هو». " +
+        "ولا تسمِّ ما لا تراه بوضوح: لا نوع حيوان، ولا نوع الثياب، ولا شيئاً في يد أحد. " +
+        "إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
     fun detailed(context: android.content.Context): Boolean =
@@ -737,7 +746,7 @@ object Local {
             "question" -> PROMPT_QUESTION + question +
                 "\n\u0623\u062c\u0628 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0642\u0635\u064a\u0631\u0629. \u0625\u0646 \u0643\u0627\u0646 \u0627\u0644\u0634\u064a\u0621 \u0641\u064a \u0627\u0644\u0635\u0648\u0631\u0629 \u0642\u0644 \u0623\u064a\u0646 \u0647\u0648 \u0648\u0645\u0627 \u062d\u0648\u0644\u0647\u060c \u0648\u0625\u0646 \u0644\u0645 \u064a\u0643\u0646 \u0641\u064a\u0647\u0627 \u0642\u0644 \u0628\u0623\u0646\u0643 \u0644\u0627 \u062a\u0631\u0627\u0647."
             "screen-retry" -> PROMPT_SCREEN_RETRY
-            "retry" -> model.promptRetry
+            "retry" -> PROMPT_RETRY_FULL
             "screen" -> PROMPT_SCREEN
             "detailed" -> PROMPT_DETAILED
             else -> PROMPT_SHORT

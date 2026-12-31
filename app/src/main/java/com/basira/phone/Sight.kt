@@ -16,8 +16,81 @@ object Sight {
     /** The two words that separate the description from the words on the glass. */
     private const val TEXT_LABEL = "النص على الشاشة: "
 
+    /**
+     * A frame that is mostly text is answered by the OCR alone.
+     *
+     * Ten text frames in our own evaluation: the model invented people in five of them, with every
+     * wording we tried, while the OCR read the same frames correctly. So the model is never asked
+     * about those frames at all. Logged on every frame, so his device shows the decision working.
+     */
+    suspend fun textGate(context: Context, jpeg: ByteArray, continuous: Boolean = false): String? {
+        val mode = Ocr.mode(context)
+        val read = if (mode == Ocr.MODEL) {
+            null
+        } else {
+            runCatching { withContext(Dispatchers.IO) { Ocr.read(context, jpeg) } }.getOrNull()
+        }
+        val decision = TextGate.decide(mode, read != null, read?.chars ?: 0, read?.coverage ?: 0.0)
+        Trace.event(
+            context,
+            TextGate.line(decision, read?.coverage ?: 0.0, read?.chars ?: 0, read?.ms ?: 0, continuous),
+        )
+        return if (decision.isText) read?.text else null
+    }
+
+    /** What he hears for a text frame: that it is writing, then the writing itself. */
+    fun textAnswer(read: String): String = "نص مكتوب: " + Arabic.cleanArabic(read)
+
     /** And the same for a scene: the text is read by the OCR engine, never by the model. */
-    private const val CAMERA_TEXT_LABEL = "النص في الصورة: "
+    const val CAMERA_TEXT_LABEL = "النص في الصورة: "
+
+    /**
+     * The text half of a camera answer, and the reason it has none.
+     *
+     * Every call logs exactly one line, including the calls that read nothing: on 2.11.58 not one
+     * `sight:` line appeared in his log, so an absence that should have been a sentence was
+     * invisible. `reason` is one of `read`, `no_text`, `no_text:chars=N`, `skipped:mode=model`,
+     * `skipped:frame_not_steady`, `error:<class>`.
+     */
+    suspend fun cameraText(
+        context: Context,
+        jpeg: ByteArray,
+        allowText: Boolean = true,
+        continuous: Boolean = false,
+    ): String? {
+        val mode = Ocr.mode(context)
+        var reason = ""
+        var read: Ocr.Read? = null
+        val at = System.currentTimeMillis()
+        if (mode == Ocr.MODEL) {
+            reason = "skipped:mode=model"
+        } else if (!allowText) {
+            reason = "skipped:frame_not_steady"
+        } else {
+            try {
+                read = withContext(Dispatchers.IO) { Ocr.read(context, jpeg) }
+                val got = read
+                reason = when {
+                    got == null -> "no_text"
+                    got.chars < Ocr.MIN_CHARS -> "no_text:chars=" + got.chars
+                    else -> "read"
+                }
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                reason = "error:" + failure.javaClass.simpleName
+            }
+        }
+        Trace.event(
+            context,
+            "sight: camera text reason=" + reason +
+                " chars=" + (read?.chars ?: 0) +
+                " ms=" + (read?.ms ?: (System.currentTimeMillis() - at)) +
+                " coverage=" + String.format(java.util.Locale.US, "%.2f", read?.coverage ?: 0.0) +
+                " confidence=" + (read?.confidence ?: 0) +
+                " mode=" + mode + " continuous=" + continuous + " allowText=" + allowText,
+        )
+        return if (reason == "read") read?.text else null
+    }
 
     /** What he hears when a camera frame cannot be described: never a sentence about a screen. */
     private const val CAMERA_FAILED = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
@@ -47,6 +120,16 @@ object Sight {
             waitSaid.compareAndSet(false, true)
         ) {
             runCatching { Speak.sayTimed(context, "لحظة واحدة، أُجهّز النموذج.") { } }
+        }
+        // A text frame never reaches the model. Continuous mode asks the gate only when the loop
+        // says the frame is steady, so the cost stays where it was.
+        if (!screen && (!continuous || allowText)) {
+            val gated = textGate(context, jpeg, continuous = continuous)
+            if (gated != null) {
+                val line = textAnswer(gated)
+                Trace.event(context, "sight: gated text answer chars=" + line.length + " continuous=" + continuous)
+                return line
+            }
         }
         // A screen gets two answers in one utterance: what is on it, then its text.
         //
@@ -211,25 +294,11 @@ object Sight {
                 Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
             else -> ""
         }
-        // Text in the scene is read by the OCR engine, not by the model. The model cannot read at
-        // all - it called a legible shop sign "a sign in Arabic" - and the engine we built reads
-        // Arabic print far better. It runs after the description, on the same frame, and only
-        // speaks when the read is worth hearing.
-        if (!screen && allowText && Ocr.mode(context) != Ocr.MODEL) {
-            val readAt = System.currentTimeMillis()
-            val read = withContext(Dispatchers.IO) { Ocr.read(context, jpeg) }
-            Trace.event(
-                context,
-                "sight: camera text used=" + (read != null) + " chars=" + (read?.chars ?: 0) +
-                    " ms=" + (read?.ms ?: (System.currentTimeMillis() - readAt)) +
-                    " coverage=" + String.format(java.util.Locale.US, "%.2f", read?.coverage ?: 0.0) +
-                    " confidence=" + (read?.confidence ?: 0) + " mode=" + Ocr.mode(context) +
-                    " continuous=" + continuous + " allowText=" + allowText,
-            )
-            if (read != null && read.chars >= Ocr.MIN_CHARS) {
-                readText = read.text
-                sparse = read.coverage < Ocr.SPARSE
-            }
+        // Text in the scene is read by the OCR engine, not by the model: the model called a
+        // legible shop sign "a sign in Arabic". The call logs a reason whether or not it reads.
+        if (!screen) {
+            readText = cameraText(context, jpeg, allowText = allowText, continuous = continuous)
+            sparse = false
         }
         // The caller that speaks as it goes gets the description, not the text: the text is read
         // after it, and a streamed sentence cannot be followed by a rewrite.

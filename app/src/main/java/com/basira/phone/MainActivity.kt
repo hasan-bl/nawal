@@ -1468,15 +1468,15 @@ class MainActivity : ComponentActivity() {
                     Local.setDetailed(context, detailed)
                     Trace.event(context, "press: length " + if (detailed) "detailed" else "short")
                     status = when {
-                        detailed && running -> "وصف مفصل: جملتان أو ثلاث. وهو أبطأ من أن يلحق بالوصف المستمر، وقد يتجاوز عشر ثوانٍ للصورة."
-                        detailed -> "وصف مفصل: جملتان أو ثلاث، وفيه المسافة والتفاصيل."
-                        else -> "وصف قصير: جملة واحدة، الشيء وأين هو."
+                        detailed && running -> "وصف مفصل: جملتان أو ثلاث تصف المشهد. وهو أبطأ من أن يلحق بالوصف المستمر."
+                        detailed -> "وصف مفصل: جملتان أو ثلاث تصف ما أمامك والأشخاص والأشياء والمكان."
+                        else -> "وصف قصير: جملة واحدة، أهم شيء وأين هو."
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) {
                 Text(
-                    if (Local.detailed(context)) "طول الوصف: مفصل" else "طول الوصف: قصير",
+                    if (Local.detailed(context)) "طول الوصف: مفصل، جملتان أو ثلاث" else "طول الوصف: قصير، جملة واحدة",
                     fontSize = 18.sp,
                 )
             }
@@ -3319,6 +3319,18 @@ class MainActivity : ComponentActivity() {
         streamedSpeech = 0
         pendingNotice = null
         var text = ""
+        // The text gate, before any model is asked: a page, a sign or a document is read by the
+        // OCR and answered as writing, because the model invents people on those frames.
+        val gatedText = Sight.textGate(this, bytes)
+        if (gatedText != null) {
+            val line = Sight.textAnswer(gatedText)
+            status = line
+            spoken = line
+            Trace.event(this, "describe: gated text answer chars=" + line.length)
+            Speak.sayNext(this, line)
+            reportFrame()
+            return line
+        }
         val mode = Describe.mode(this)
         val modelReady = Local.ready(this)
         val online = if (mode == Describe.CLOUD) true else Describe.online(this)
@@ -3476,6 +3488,14 @@ class MainActivity : ComponentActivity() {
                     }
                     text = Arabic.arabize(arabic)
                     frameArabic = Arabic.cleanArabic(text)
+                    // This path — the one his «صف ما أمامي» button takes — never went through
+                    // Sight, which is why 2.11.58 logged no `sight:` line at all and read no
+                    // text. The words in the scene are read here, after the description.
+                    val inScene = Sight.cameraText(this@MainActivity, bytes)
+                    if (!inScene.isNullOrBlank()) {
+                        text = text + "\n" + Sight.CAMERA_TEXT_LABEL + Arabic.cleanArabic(inScene)
+                        Trace.event(this@MainActivity, "describe: text in scene chars=" + inScene.length)
+                    }
                 }
             } else {
                 Trace.mark(this@MainActivity, "describe: local on but files missing")
