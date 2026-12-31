@@ -93,10 +93,79 @@ object OnnxOcr {
     fun read(context: Context, gray: ByteArray, width: Int, height: Int): String? {
         if (!warm(context)) return null
         val started = System.currentTimeMillis()
+        val upright = runCatching { readOne(context, gray, width, height) }
+            .getOrElse { failure ->
+                Trace.event(context, "ocr: read threw " + failure.javaClass.simpleName)
+                return null
+            }
+        if (upright.length >= ENOUGH) return upright
+        // A page held sideways or upside down reads as nothing, and he has no way to tell the app
+        // it is the wrong way up. The normal orientation is always tried first, so a page that is
+        // already right never pays for this.
+        var best = upright
+        var bestDeg = 0
+        for (degrees in intArrayOf(90, 180, 270)) {
+            val turned = rotate(gray, width, height, degrees)
+            val text = runCatching {
+                readOne(context, turned.pixels, turned.width, turned.height)
+            }.getOrNull() ?: continue
+            if (text.length > best.length) {
+                best = text
+                bestDeg = degrees
+            }
+            if (best.length >= ENOUGH) break
+        }
+        if (bestDeg != 0) {
+            Trace.event(context, "ocr: rotation=" + bestDeg + " chars=" + best.length + " upright=" + upright.length)
+        }
+        Trace.event(
+            context,
+            "ocr: nano chars=" + best.length + " rotation=" + bestDeg +
+                " ms=" + (System.currentTimeMillis() - started),
+        )
+        return best
+    }
+
+    /** The shortest read that is not worth turning the page for. */
+    private const val ENOUGH = 12
+
+    private class Turned(val pixels: ByteArray, val width: Int, val height: Int)
+
+    /** The frame turned by a quarter, a half or three quarters, clockwise. */
+    private fun rotate(gray: ByteArray, width: Int, height: Int, degrees: Int): Turned {
+        if (degrees == 180) {
+            val out = ByteArray(gray.size)
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    out[(height - 1 - y) * width + (width - 1 - x)] = gray[y * width + x]
+                }
+            }
+            return Turned(out, width, height)
+        }
+        val out = ByteArray(gray.size)
+        if (degrees == 90) {
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    out[x * height + (height - 1 - y)] = gray[y * width + x]
+                }
+            }
+        } else {
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    out[(width - 1 - x) * height + y] = gray[y * width + x]
+                }
+            }
+        }
+        return Turned(out, height, width)
+    }
+
+    /** One orientation: the whole pipeline as it was before rotation existed. */
+    private fun readOne(context: Context, gray: ByteArray, width: Int, height: Int): String {
+        val started = System.currentTimeMillis()
         val boxes = runCatching { boxes(context, gray, width, height) }
             .getOrElse { failure ->
                 Trace.event(context, "ocr: detect failed " + failure.javaClass.simpleName)
-                return null
+                return ""
             }
         if (boxes.isEmpty()) {
             Trace.event(context, "ocr: nothing found size=" + width + "x" + height + " ms=" + (System.currentTimeMillis() - started))
@@ -104,15 +173,30 @@ object OnnxOcr {
         }
         val lines = runCatching { readLines(context, gray, width, height, boxes) }
             .getOrElse { failure ->
-                Trace.event(context, "ocr: read failed " + failure.javaClass.simpleName)
-                return null
+                Trace.event(
+                    context,
+                    "ocr: read failed " + failure.javaClass.simpleName + ": " +
+                        (failure.message ?: "").take(80) + " boxes=" + boxes.size,
+                )
+                return ""
             }
+        val kept = lines.filter { it.isNotBlank() }
+        // The words themselves, so a letter error can be told from a segmentation error without
+        // guessing. Short lines are listed one by one; a page shows its first line and its head.
         Trace.event(
             context,
-            "ocr: nano lines=" + lines.size + " chars=" + lines.sumOf { it.length } +
+            "ocr: nano lines=" + kept.size + " chars=" + kept.sumOf { it.length } +
                 " size=" + width + "x" + height + " ms=" + (System.currentTimeMillis() - started),
         )
-        return lines.filter { it.isNotBlank() }.joinToString("\n")
+        if (kept.isNotEmpty()) {
+            Trace.event(context, "ocr: text=" + kept.joinToString(" | ").take(120))
+            if (kept.size <= 8) {
+                kept.forEachIndexed { index, line ->
+                    Trace.event(context, "ocr: line" + index + "=" + line.take(60))
+                }
+            }
+        }
+        return kept.joinToString("\n")
     }
 
     // ---- detection -------------------------------------------------------------------------
