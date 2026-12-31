@@ -177,7 +177,11 @@ object Local {
     const val SHA256 = "7b432bbc0a5c54ba15ecb2f039a7711c1cfb1fe38badec01397a076b5043f74e"
 
     // The model answers in English and the app translates.
-    const val PROMPT_SHORT = "بالعربية فقط. صف الظاهر فقط، بلا تخمين، ولا تذكر شخصاً بلا وجه ظاهر. " +
+    // His decision, 31 Dec: the short description is the default, because a small model invents
+    // more the longer it talks, and the invention is what he complains about. Short is the most
+    // important thing first, one or two sentences, no filler, nothing it cannot see.
+    const val PROMPT_SHORT = "بالعربية فقط. أهمّ شيء أولاً، في جملة أو جملتين، بلا حشو. " +
+        "صف الظاهر فقط، بلا تخمين، ولا تذكر شخصاً بلا وجه ظاهر. " +
         "إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
 
     /**
@@ -218,6 +222,15 @@ object Local {
 
     private var engine: Engine? = null
     private var loadedPath: String? = null
+
+    /** One model call at a time: the startup warm-up and a description never overlap. */
+    private val gate = java.util.concurrent.Semaphore(1, true)
+
+    @Volatile
+    private var warming = false
+
+    @Volatile
+    private var preloadStarted = false
 
     fun enabled(context: Context): Boolean =
         context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getBoolean("use_local", false)
@@ -503,6 +516,175 @@ object Local {
      * last with `last = true`, so the voice can start on the first sentence while the model is
      * still writing the rest. A caller that speaks nothing simply ignores it.
      */
+    /** The two edges he can choose between, and the one the screen path keeps for itself. */
+    const val EDGE_SMALL = 640
+    const val EDGE_FULL = 1280
+    private const val SCREEN_EDGE = 1280
+
+    /**
+     * The edge a camera frame is reduced to before it goes to the model. His setting, and it takes
+     * effect on the next description without a reinstall. 640 unless he moves it.
+     */
+    fun edge(context: Context): Int {
+        val stored = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+            .getInt("image_edge", EDGE_SMALL)
+        return if (stored == EDGE_FULL) EDGE_FULL else EDGE_SMALL
+    }
+
+    fun setEdge(context: Context, value: Int) =
+        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit()
+            .putInt("image_edge", if (value == EDGE_FULL) EDGE_FULL else EDGE_SMALL)
+            .apply()
+
+    /**
+     * A JPEG reduced so its long edge is [maxEdge], re-encoded once. Anything already that small
+     * is handed on untouched, so choosing 1280 costs nothing when the camera produced less.
+     */
+    private fun shrink(jpeg: ByteArray, maxEdge: Int): ByteArray {
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (longest <= 0 || longest <= maxEdge) return jpeg
+            var sample = 1
+            // Decode no larger than twice the target, then scale once: a 4000-pixel frame decoded
+            // whole is 64 MB of bitmap, and this phone has to keep the model in memory too.
+            while (longest / (sample * 2) >= maxEdge) sample *= 2
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(
+                jpeg, 0, jpeg.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return jpeg
+            // The ratio is taken from the bitmap that was actually decoded, not from the original
+            // header: with a sample factor the decoded frame is already smaller, and scaling it by
+            // the original ratio would shrink it twice.
+            val factor = maxEdge.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1)
+            val scaled = android.graphics.Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * factor).toInt().coerceIn(1, maxEdge),
+                (decoded.height * factor).toInt().coerceIn(1, maxEdge),
+                true,
+            )
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+            if (scaled !== decoded) scaled.recycle()
+            decoded.recycle()
+            out.toByteArray()
+        }.getOrDefault(jpeg)
+    }
+
+    /** True when the engine is loaded for the model he has and no warm-up is still running. */
+    fun readyNow(context: Context): Boolean {
+        val path = File(dir(context), current(context).file).absolutePath
+        return engine != null && loadedPath == path && !warming
+    }
+
+    /**
+     * Loads the engine when the app opens, then runs one throwaway description through it.
+     *
+     * The load alone was not enough. His log on 2.11.56 showed 11.9 s to load and then 14.5 s for
+     * the first real description, against 4.5 s once warm: the first inference also pays for the
+     * kernels being built for the frame it is given. The throwaway pass pays that at startup,
+     * while he is still on the main screen, at the same frame size a real description uses.
+     */
+    fun preload(context: Context) {
+        // Already loaded and warm: nothing to do, and the warm-up must not run twice.
+        if (readyNow(context)) return
+        synchronized(this) {
+            if (preloadStarted) return
+            preloadStarted = true
+        }
+        Thread({
+            val at = System.currentTimeMillis()
+            Trace.event(context, "model: preload start")
+            val loaded = load(context)
+            Trace.event(
+                context,
+                "model: preload done took=" + (System.currentTimeMillis() - at) +
+                    "ms ok=" + (loaded != null) + " backend=" + backendUsed,
+            )
+            if (loaded == null) {
+                // The model is not on the phone yet: a later switch to the device mode, after a
+                // download, is allowed to try again.
+                synchronized(this) { preloadStarted = false }
+            } else {
+                kotlinx.coroutines.runBlocking { warmUp(context, loaded) }
+            }
+        }, "basira-preload").start()
+    }
+
+    /** One small description nobody hears, so the first real one is not the one that pays. */
+    private suspend fun warmUp(context: Context, loaded: Engine) {
+        gate.acquire()
+        try {
+            warming = true
+            val at = System.currentTimeMillis()
+            Trace.event(context, "model: warmup start backend=" + backendUsed)
+            val frame = warmFrame(context)
+            val conversation = loaded.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(Content.Text(current(context).system)),
+                    maxOutputToken = 2,
+                ),
+            )
+            try {
+                // A warm-up that hangs must not hold the gate and leave him waiting forever: after
+                // 45 s it gives up, says so in the log, and lets the next description through.
+                kotlinx.coroutines.withTimeout(45_000) {
+                    conversation
+                        .sendMessageStream(Contents.of(Content.Text(current(context).prompt), Content.ImageBytes(frame)))
+                        .collect { }
+                }
+                Trace.event(
+                    context,
+                    "model: warmup done took=" + (System.currentTimeMillis() - at) +
+                        "ms bytes=" + frame.size + " backend=" + backendUsed,
+                )
+            } finally {
+                runCatching { conversation.close() }
+            }
+        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+            Trace.event(context, "model: warmup timed out after 45s; the first description will pay for the first pass")
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            Trace.event(
+                context,
+                "model: warmup failed " + failure.javaClass.simpleName + ": " + (failure.message ?: "").take(160),
+            )
+        } finally {
+            warming = false
+            gate.release()
+        }
+    }
+
+    /**
+     * A frame the size of a real one, drawn here. The warm-up has to build the kernels for the
+     * shape a description will actually hand over, or it warms nothing worth warming.
+     */
+    private fun warmFrame(context: Context): ByteArray {
+        // The shape a real description now hands over, so the warm-up builds the kernels that will
+        // actually be used: at his 640 setting a 1280 frame would warm the wrong shape.
+        val w = edge(context)
+        val h = (w * 3) / 4
+        val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(android.graphics.Color.rgb(238, 236, 230))
+        val paint = android.graphics.Paint().apply { isAntiAlias = true }
+        paint.color = android.graphics.Color.rgb(28, 30, 34)
+        canvas.drawRect(110f, 150f, 520f, 640f, paint)
+        paint.color = android.graphics.Color.rgb(120, 44, 44)
+        canvas.drawCircle(880f, 420f, 200f, paint)
+        paint.color = android.graphics.Color.rgb(40, 90, 60)
+        canvas.drawRect(700f, 700f, 1180f, 860f, paint)
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+        bitmap.recycle()
+        return out.toByteArray()
+    }
+
+    /**
+     * One description at a time, behind the same gate the startup warm-up holds, so a description
+     * asked for while the model is still warming waits for that pass instead of starting a second
+     * conversation on the same engine.
+     */
     suspend fun describe(
         context: Context,
         jpeg: ByteArray,
@@ -511,7 +693,27 @@ object Local {
         question: String = "",
         onSentence: suspend (String, Boolean) -> Unit = { _, _ -> },
     ): String {
+        gate.acquire()
+        try {
+            return describeLocked(context, jpeg, retry, screen, question, onSentence)
+        } finally {
+            gate.release()
+        }
+    }
+
+    private suspend fun describeLocked(
+        context: Context,
+        raw: ByteArray,
+        retry: Boolean = false,
+        screen: Boolean = false,
+        question: String = "",
+        onSentence: suspend (String, Boolean) -> Unit = { _, _ -> },
+    ): String {
         val current = load(context) ?: return ""
+        // His decision on 31 Dec: the picture is smaller by default, because at 640 the model is
+        // handed about 240 image tokens instead of about 1780. A screen keeps the sharper frame:
+        // its text was read at full size by the OCR, and describing glass at 640 loses the layout.
+        val jpeg = shrink(raw, if (screen) SCREEN_EDGE else edge(context))
         val detailed = detailed(context)
         val maxTokens = when {
             screen -> MAX_TOKENS_SCREEN
@@ -526,7 +728,7 @@ object Local {
             retry -> model.promptRetry
             screen -> PROMPT_SCREEN
             detailed -> PROMPT_DETAILED
-            else -> model.prompt
+            else -> PROMPT_SHORT
         }
         // 1.1.70: rules in the system instruction, the request as the only user turn, text before
         // the image, no sampler. The token cap follows his choice of length.
@@ -551,6 +753,8 @@ object Local {
             Trace.event(
                 context,
                 "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size +
+                    " edge=" + (if (screen) SCREEN_EDGE else edge(context)) +
+                    " length=" + (if (detailed) "detailed" else "short") +
                     " tokens=expected(" + tiles + ")",
             )
         }
@@ -583,7 +787,7 @@ object Local {
                         }
                     }
                     Trace.event(context, "model: fell back to the CPU after a failed conversation")
-                    return describe(context, jpeg, retry, screen, question, onSentence)
+                    return describeLocked(context, jpeg, retry, screen, question, onSentence)
                 }
                 return ""
             }
@@ -675,7 +879,7 @@ object Local {
                     "model: GPU answered nothing chars=" + text.length + " backend=" + backendUsed +
                         ", asking again on the CPU",
                 )
-                return describe(context, jpeg, retry, screen, question, onSentence)
+                return describeLocked(context, jpeg, retry, screen, question, onSentence)
             }
             text
             } finally {
@@ -698,7 +902,7 @@ object Local {
                 cpuOnly = true
                 reset()
                 Trace.event(context, "model: GPU failed, asking again on the CPU")
-                return describe(context, jpeg, retry, screen, question, onSentence)
+                return describeLocked(context, jpeg, retry, screen, question, onSentence)
             }
             ""
         }

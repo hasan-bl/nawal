@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var status by mutableStateOf("جاهز")
     private var running by mutableStateOf(false)
     private var localOn by mutableStateOf(false)
+    private var imageEdge by mutableStateOf(640)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
     /** A page is read at its own resolution: this is the largest edge the reader ever keeps. */
@@ -436,14 +437,14 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(rootView) { Speak.attachUi(rootView) }
         LaunchedEffect(Unit) { Photo.migrateDefault768(context) }
-        // The model is loaded while he is still on the main screen: the first shot used to pay for
-        // it, and that is where ten seconds came from.
+        // The model is loaded and warmed while he is still on the main screen. He asked for the
+        // cold start itself to be fixed: the load used to begin 2.5 s after the screen opened, and
+        // the first description still paid for the kernels, so it now starts at once and one
+        // throwaway pass runs through the model.
         LaunchedEffect(Unit) {
-            delay(2500)
+            delay(300)
             if (Describe.mode(context) != Describe.CLOUD && Local.ready(context)) {
-                val at = System.currentTimeMillis()
-                withContext(Dispatchers.IO) { Local.load(context) }
-                Trace.event(context, "model: warmed in " + (System.currentTimeMillis() - at) + "ms")
+                Local.preload(context)
             }
         }
         LaunchedEffect(Unit) {
@@ -453,6 +454,7 @@ class MainActivity : ComponentActivity() {
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             hasTorch = deviceHasFlash()
             localOn = Local.enabled(context)
+            imageEdge = Local.edge(context)
             recognitionOn = Recognition.enabled(context)
             withContext(Dispatchers.IO) { Speak.warm(context) }
             // The engine's real maximum rate is measured once, in the background: the probe binds
@@ -683,6 +685,9 @@ class MainActivity : ComponentActivity() {
                     Describe.setMode(context, next)
                     localOn = next == Describe.DEVICE
                     Local.setEnabled(context, next == Describe.DEVICE)
+                    // Switching to the device while the app is open starts the load now, so the
+                    // first description after the switch is not the one that pays for it.
+                    if (next != Describe.CLOUD) Local.preload(context)
                     Trace.event(context, "press: describe-mode " + next)
                     var line = when (next) {
                         Describe.CLOUD -> "الوصف من الإنترنت دائماً."
@@ -719,6 +724,35 @@ class MainActivity : ComponentActivity() {
                         Describe.DEVICE -> "على الجهاز"
                         else -> "تلقائي"
                     },
+                    fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+            }
+            // His decision, 31 Dec: the resolution of the picture is his to move, and the smaller
+            // one is the default in this build so he feels the difference at once. It takes effect
+            // on the next description, with no reinstall.
+            Button(
+                onClick = {
+                    val next = if (imageEdge == Local.EDGE_SMALL) Local.EDGE_FULL else Local.EDGE_SMALL
+                    Local.setEdge(context, next)
+                    imageEdge = next
+                    Trace.event(context, "press: image-edge " + next)
+                    val line = if (next == Local.EDGE_SMALL) {
+                        "دقة الصورة: 640، أسرع."
+                    } else {
+                        "دقة الصورة: 1280، أدق وأبطأ."
+                    }
+                    status = line
+                    Speak.ui(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
+                    contentDescription = "دقة الصورة: " + imageEdge +
+                        ". الخيارات: 640 أسرع، أو 1280 أدق. اضغط للتبديل"
+                    stateDescription = imageEdge.toString()
+                },
+            ) {
+                Text(
+                    "دقة الصورة: " + imageEdge,
                     fontSize = 18.sp,
                     modifier = Modifier.clearAndSetSemantics { },
                 )
@@ -1440,7 +1474,12 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) { Text(if (Local.detailed(context)) "الوصف: مفصل" else "الوصف: قصير", fontSize = 18.sp) }
+            ) {
+                Text(
+                    if (Local.detailed(context)) "طول الوصف: مفصل" else "طول الوصف: قصير",
+                    fontSize = 18.sp,
+                )
+            }
             Button(
                 onClick = {
                     val service = ScreenService.enabled(context)

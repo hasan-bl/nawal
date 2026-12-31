@@ -19,6 +19,12 @@ object Sight {
     /** What he hears when a camera frame cannot be described: never a sentence about a screen. */
     private const val CAMERA_FAILED = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
 
+    /**
+     * Said once, when a description is asked for before the model has finished getting ready: the
+     * wait should be explained rather than silent, and it must never be repeated on every frame.
+     */
+    private val waitSaid = java.util.concurrent.atomic.AtomicBoolean(false)
+
     suspend fun describe(
         context: Context,
         jpeg: ByteArray,
@@ -28,6 +34,13 @@ object Sight {
         retry: Boolean = false,
         onAnswer: ((String, Boolean) -> Unit)? = null,
     ): String {
+        // Getting ready is not a failure, and it is not silence either: one short line, once, when
+        // the model file is on the phone but the engine has not finished loading and warming.
+        if (Local.enabled(context) && Local.ready(context) && !Local.readyNow(context) &&
+            waitSaid.compareAndSet(false, true)
+        ) {
+            runCatching { Speak.sayTimed(context, "لحظة واحدة، أُجهّز النموذج.") { } }
+        }
         // A screen gets two answers in one utterance: what is on it, then its text.
         //
         // Text on glass is text, and it is read first because the read needs no network at all.
