@@ -388,34 +388,45 @@ object Local {
         // faster backends. The old key held "cpu" from a build whose list was the CPU alone, and
         // reusing it kept the phone on the CPU for good. The probe starts again under a new key.
         val resolved = prefs.getString("backend_probe2", null)
-        // The GPU is tried first, with the vision encoder left on the CPU: that is the pairing the
-        // model card documents as working, because the GPU delegate refuses the vision encoder's
-        // RESIZE_BILINEAR op and the runtime needs the whole encoder delegated.
-        val order = when {
-            choice == "cpu" -> listOf(Backend.CPU())
-            else -> listOf(Backend.GPU(), Backend.CPU())
+        // Experiment 2.11.44: the vision encoder is offered the GPU delegate first, then the
+        // pairing that is known to work (text on the GPU, the eyes on the CPU), then the CPU
+        // alone. A refusal of the eyes on the GPU must land on the working pairing, never on the
+        // slowest one, or the measurement compares nothing.
+        val attempts: List<Pair<Backend, Backend>> = when {
+            choice == "cpu" -> listOf(Backend.CPU() to Backend.CPU())
+            else -> listOf(
+                Backend.GPU() to Backend.GPU(),
+                Backend.GPU() to Backend.CPU(),
+                Backend.CPU() to Backend.CPU(),
+            )
         }
         backendErrors = ""
         Trace.event(
             context,
             "model: stored=" + stored + " manual=" + manual + " choice=" + choice +
-                " resolved=" + (resolved ?: "none") + " order=" + order.joinToString(",") { it.name },
+                " resolved=" + (resolved ?: "none") + " order=" +
+                attempts.joinToString(",") { it.first.name + "+" + it.second.name },
         )
         // Said in full, so the next log answers "was the GPU even offered" without inference.
         Trace.event(
             context,
-            "backend candidates: GPU(" + (if (order.any { it is Backend.GPU }) "added" else "skipped: choice=" + choice + " resolved=" + (resolved ?: "none")) + ")" +
-                " NPU(" + (if (order.any { it is Backend.NPU }) "added" else "skipped: choice=" + choice) + ")" +
+            "backend candidates: GPU(" + (if (attempts.any { it.first is Backend.GPU }) "added" else "skipped: choice=" + choice + " resolved=" + (resolved ?: "none")) + ")" +
+                " NPU(" + (if (attempts.any { it.first is Backend.NPU }) "added" else "skipped: choice=" + choice) + ")" +
                 " CPU(added)",
         )
-        for (backend in order) {
+        for (attempt in attempts) {
+            val backend = attempt.first
+            val vision = attempt.second
             var why = ""
             val attemptAt = System.currentTimeMillis()
             val built = runCatching {
-                Trace.mark(context, "model: loading on " + backend.name)
+                Trace.event(
+                    context,
+                    "model: attempt text=" + backend.name + " vision=" + vision.name,
+                )
                 // One object, built here, used by the engine and printed in the log, so the log
                 // reports the pairing that actually ran and not what the settings intended.
-                visionBackendUsed = if (model.visionOnCpu) Backend.CPU() else backend
+                visionBackendUsed = vision
                 val created = Engine(
                     EngineConfig(
                         modelPath = path,
@@ -445,12 +456,12 @@ object Local {
                 )
                 return built
             }
-            backendErrors = (backendErrors + backend.name + "(" +
+            backendErrors = (backendErrors + backend.name + "+" + vision.name + "(" +
                 (System.currentTimeMillis() - attemptAt) + "ms): " + why + " | ").take(400)
             Trace.event(
                 context,
-                "model: " + backend.name + " failed " + why.take(200) +
-                    " stack=" + stackOf(loadFailure),
+                "model: text=" + backend.name + " vision=" + vision.name + " refused " +
+                    why.take(200) + " stack=" + stackOf(loadFailure),
             )
         }
         return null
