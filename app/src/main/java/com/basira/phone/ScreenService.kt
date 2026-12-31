@@ -363,43 +363,22 @@ class ScreenService : AccessibilityService() {
     }
 
     private fun describe(bytes: ByteArray, startedAt: Long) {
-        Trace.event(applicationContext, "screen: describe start bytes=" + bytes.size)
-        scope.launch {
-            // One shot is the moment he wants the best answer: the cloud when there is a
-            // network, and a detailed description either way.
-            var answer = ""
-            var fromOcr = false
-            val line = runCatching {
-                Sight.describe(
-                    applicationContext,
-                    bytes,
-                    cloudFirst = !repeating,
-                    detailed = true,
-                    screen = true,
-                ) { text, ocr ->
-                    answer = text
-                    fromOcr = ocr
-                }
-            }
-                .getOrElse { failure ->
-                    Trace.event(applicationContext, "screen: describe failed " + failure.javaClass.simpleName)
-                    ""
-                }
+        // The describing itself lives in ScreenDesc, so the projection route can end in the same
+        // sentence in his ear. This service only keeps the counters and the repeat.
+        ScreenDesc.describe(
+            applicationContext,
+            bytes,
+            startedAt,
+            repeating,
+            "accessibility",
+        ) { ok ->
             busy = false
-            if (line.isBlank()) {
+            if (ok) {
+                described++
+                failures = 0
+            } else {
                 fail("describe", "ما وصل وصف للشاشة. جرّب مرة ثانية.")
-                return@launch
             }
-            described++
-            failures = 0
-            Trace.event(
-                applicationContext,
-                "screen: described ms=" + (System.currentTimeMillis() - startedAt) + " described=" + described,
-            )
-            Speak.sayTimed(applicationContext, line) { }
-            // The single shot is the one he copies from. The repeat never touches the clipboard:
-            // it would wipe whatever he had put there every few seconds.
-            if (!repeating) copyText(answer, fromOcr)
         }
     }
 
@@ -539,7 +518,10 @@ object ScreenRepeat {
     /** Seconds between descriptions, or 0 for once. */
     fun seconds(context: Context): Int {
         val saved = prefs(context).getInt("screen_repeat", ONCE)
-        return if (saved == FIVE || saved == SIX || saved == TEN || saved == TWENTY) saved else ONCE
+        // Six seconds was offered once and is gone: a stored six becomes five rather than falling
+        // back to "once", which would look like the repeat had switched itself off.
+        if (saved == SIX) return FIVE
+        return if (saved == FIVE || saved == TEN || saved == TWENTY) saved else ONCE
     }
 
     fun setSeconds(context: Context, value: Int) {
@@ -550,15 +532,13 @@ object ScreenRepeat {
 
     fun next(current: Int): Int = when (current) {
         ONCE -> FIVE
-        FIVE -> SIX
-        SIX -> TEN
+        FIVE -> TEN
         TEN -> TWENTY
         else -> ONCE
     }
 
     fun label(context: Context): String = when (seconds(context)) {
         FIVE -> "كل ٥ ثوانٍ"
-        SIX -> "كل ٦ ثوانٍ"
         TEN -> "كل ١٠ ثوانٍ"
         TWENTY -> "كل ٢٠ ثانية"
         else -> "مرة واحدة"

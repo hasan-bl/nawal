@@ -335,6 +335,10 @@ object Local {
     @Volatile
     private var cpuOnly = false
 
+    /** Said once per session, so a fallback is heard but does not become a voice in the dark. */
+    @Volatile
+    private var fallbackSaid = false
+
     /** The vision backend handed to the engine that loaded, for the log. */
     @Volatile
     private var visionBackendUsed: Backend = Backend.CPU()
@@ -391,45 +395,31 @@ object Local {
         // The GPU is tried first, with the vision encoder left on the CPU: that is the pairing the
         // model card documents as working, because the GPU delegate refuses the vision encoder's
         // RESIZE_BILINEAR op and the runtime needs the whole encoder delegated.
-        // Experiment 2.11.45: the vision encoder is offered the GPU delegate first, then the
-        // pairing that is known to work (text on the GPU, the eyes on the CPU), then the CPU
-        // alone. A refusal of the eyes on the GPU must land on the working pairing, never on the
-        // slowest one, or the measurement compares nothing.
-        val attempts: List<Pair<Backend, Backend>> = when {
-            choice == "cpu" -> listOf(Backend.CPU() to Backend.CPU())
-            else -> listOf(
-                Backend.GPU() to Backend.GPU(),
-                Backend.GPU() to Backend.CPU(),
-                Backend.CPU() to Backend.CPU(),
-            )
+        val order = when {
+            choice == "cpu" -> listOf(Backend.CPU())
+            else -> listOf(Backend.GPU(), Backend.CPU())
         }
         backendErrors = ""
         Trace.event(
             context,
             "model: stored=" + stored + " manual=" + manual + " choice=" + choice +
-                " resolved=" + (resolved ?: "none") + " order=" +
-                attempts.joinToString(",") { it.first.name + "+" + it.second.name },
+                " resolved=" + (resolved ?: "none") + " order=" + order.joinToString(",") { it.name },
         )
         // Said in full, so the next log answers "was the GPU even offered" without inference.
         Trace.event(
             context,
-            "backend candidates: GPU(" + (if (attempts.any { it.first is Backend.GPU }) "added" else "skipped: choice=" + choice + " resolved=" + (resolved ?: "none")) + ")" +
-                " NPU(" + (if (attempts.any { it.first is Backend.NPU }) "added" else "skipped: choice=" + choice) + ")" +
+            "backend candidates: GPU(" + (if (order.any { it is Backend.GPU }) "added" else "skipped: choice=" + choice + " resolved=" + (resolved ?: "none")) + ")" +
+                " NPU(" + (if (order.any { it is Backend.NPU }) "added" else "skipped: choice=" + choice) + ")" +
                 " CPU(added)",
         )
-        for (attempt in attempts) {
-            val backend = attempt.first
-            val vision = attempt.second
+        for (backend in order) {
             var why = ""
             val attemptAt = System.currentTimeMillis()
             val built = runCatching {
-                Trace.event(
-                    context,
-                    "model: attempt text=" + backend.name + " vision=" + vision.name,
-                )
+                Trace.mark(context, "model: loading on " + backend.name)
                 // One object, built here, used by the engine and printed in the log, so the log
                 // reports the pairing that actually ran and not what the settings intended.
-                visionBackendUsed = vision
+                visionBackendUsed = if (model.visionOnCpu) Backend.CPU() else backend
                 val created = Engine(
                     EngineConfig(
                         modelPath = path,
@@ -459,12 +449,12 @@ object Local {
                 )
                 return built
             }
-            backendErrors = (backendErrors + backend.name + "+" + vision.name + "(" +
+            backendErrors = (backendErrors + backend.name + "(" +
                 (System.currentTimeMillis() - attemptAt) + "ms): " + why + " | ").take(400)
             Trace.event(
                 context,
-                "model: text=" + backend.name + " vision=" + vision.name + " refused " +
-                    why.take(200) + " stack=" + stackOf(loadFailure),
+                "model: " + backend.name + " failed " + why.take(200) +
+                    " stack=" + stackOf(loadFailure),
             )
         }
         return null
@@ -534,7 +524,33 @@ object Local {
                 " prompt=" + (if (retry) "retry" else "normal"),
         )
         return try {
-            val conversation = current.createConversation(config)
+            // The engine can initialise happily and still refuse to open a conversation: 2.11.45
+            // died exactly there on the GPU vision path, and because the fallback only watched
+            // initialisation he was left with silence on every frame. A failed conversation now
+            // falls back to the CPU once, and says so.
+            val conversation = try {
+                current.createConversation(config)
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                Trace.event(
+                    context,
+                    "model: conversation failed backend=" + backendUsed + " " +
+                        failure.javaClass.simpleName + ": " + (failure.message ?: "").take(200),
+                )
+                if (backendUsed == "gpu" && !cpuOnly) {
+                    cpuOnly = true
+                    reset()
+                    if (!fallbackSaid) {
+                        fallbackSaid = true
+                        runCatching {
+                            Speak.sayTimed(context, "تعذّر الوصف على الكرت، فرجعت إلى المعالج.") { }
+                        }
+                    }
+                    Trace.event(context, "model: fell back to the CPU after a failed conversation")
+                    return describe(context, jpeg, retry, screen, question, onSentence)
+                }
+                return ""
+            }
             try {
             val contents = Contents.of(Content.Text(prompt), Content.ImageBytes(jpeg))
             val builder = StringBuilder()
@@ -577,7 +593,9 @@ object Local {
             )
             // An empty answer on the GPU is a backend that cannot run this model: the same frame
             // is asked again on the CPU instead of being spoken as nothing.
-            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly) {
+            if (text.isBlank() && backendUsed == "gpu" && !cpuOnly &&
+                kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false
+            ) {
                 cpuOnly = true
                 reset()
                 Trace.event(
@@ -592,6 +610,13 @@ object Local {
                 runCatching { conversation.close() }
             }
         } catch (t: Throwable) {
+            // A stop is not a failure. He pressed stop, or the screen went away, and the work was
+            // cancelled on purpose: counting that as an engine failure would mark the backend bad
+            // and reload the model for nothing.
+            if (t is kotlinx.coroutines.CancellationException) {
+                Trace.event(context, "model: stopped before an answer backend=" + backendUsed)
+                throw t
+            }
             Trace.event(
                 context,
                 "model: generation failed backend=" + backendUsed + " " + t.javaClass.simpleName +

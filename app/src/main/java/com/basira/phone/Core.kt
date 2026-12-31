@@ -106,6 +106,12 @@ object Trace {
     }
 
     private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    // What the report path did, so a silent failure can never hide again: a lost report used to
+    // look exactly like a quiet session.
+    @Volatile private var sentReports = 0
+    @Volatile private var failedReports = 0
+    @Volatile private var lastReportStatsAt = 0L
+    @Volatile private var lastRegisterLogAt = 0L
     @Volatile private var reportsLeft = -1
     @Volatile private var warnedReports = false
     @Volatile private var lastPostAt = 0L
@@ -132,6 +138,21 @@ object Trace {
         if (lines.isEmpty()) return
         lastPostAt = now
         post(context, lines.joinToString(" | "))
+    }
+
+    /**
+     * One line a minute at most, and only when something is wrong or waiting: a healthy session
+     * stays quiet, a failing one says so instead of going dark.
+     */
+    private fun reportStats(context: Context) {
+        if (failedReports == 0 && pending.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastReportStatsAt < 60_000L) return
+        lastReportStatsAt = now
+        mark(
+            context,
+            "reports: sent=" + sentReports + " failed=" + failedReports + " queued=" + pending.size,
+        )
     }
 
     private fun appendLocal(context: Context, line: String) {
@@ -172,8 +193,32 @@ object Trace {
                     prefs.edit().putString("token", fresh).apply()
                     cachedToken = fresh
                     fresh
-                } else null
+                } else {
+                    // Without a token nothing is reported at all, so this line matters more than
+                    // the report lines themselves. Once a minute, never per attempt.
+                    val now = System.currentTimeMillis()
+                    if (now - lastRegisterLogAt > 60_000L) {
+                        lastRegisterLogAt = now
+                        mark(
+                            context,
+                            "reports: register failed code=" + response.code + " body=" +
+                                text.take(60),
+                        )
+                    }
+                    null
+                }
             }
+        }.onFailure { failure ->
+            val now = System.currentTimeMillis()
+            if (now - lastRegisterLogAt > 60_000L) {
+                lastRegisterLogAt = now
+                mark(
+                    context,
+                    "reports: register failed " + failure.javaClass.simpleName + ": " +
+                        (failure.message ?: "").take(80),
+                )
+            }
+            null
         }.getOrNull()
     }
 
@@ -218,6 +263,16 @@ object Trace {
                 .post(body)
                 .build()
             client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    failedReports++
+                    mark(
+                        context,
+                        "reports: send failed code=" + response.code + " queued=" + pending.size,
+                    )
+                    reportStats(context)
+                    return@use
+                }
+                sentReports++
                 // The worker tells us how much of the daily report budget is left. When it gets
                 // thin, one line goes into the next report so the cap is never a silent surprise.
                 val remaining = response.header("x-report-remaining")?.toIntOrNull()
@@ -230,10 +285,134 @@ object Trace {
                     }
                 }
             }
+        }.onFailure { failure ->
+            // The line the app used to swallow: an unreachable server, a dead token, a broken
+            // worker. The sending behaviour does not change, only the silence does.
+            failedReports++
+            mark(
+                context,
+                "reports: send failed " + failure.javaClass.simpleName + ": " +
+                    (failure.message ?: "").take(80) + " queued=" + pending.size,
+            )
+            reportStats(context)
         }
+        reportStats(context)
     }
 }
 
+
+/**
+ * What the app has said out loud, kept for him to hear again.
+ *
+ * The trace log is for us: short lines, overwritten, and only the last 64 KB. This is his own
+ * record of the descriptions he heard, so he can go back over a walk and check what the app told
+ * him. Ten thousand lines, grouped by hour, deletable by the hour or all at once.
+ */
+object SpeechLog {
+    private const val FILE = "spoken.txt"
+    private const val MAX_LINES = 10_000
+
+    private fun file(context: Context) = File(context.filesDir, FILE)
+
+    /** One spoken description, with the hour it belongs to kept implicitly in its timestamp. */
+    fun add(context: Context, text: String) {
+        val line = text.replace('\n', ' ').trim()
+        if (line.length < 8) return
+        runCatching {
+            val f = file(context)
+            // A rewrite only when the file has outgrown the limit: appending is cheap, and this
+            // runs on the frame path.
+            if (f.exists() && f.length() > 400_000) trim(f)
+            f.appendText(System.currentTimeMillis().toString() + "\t" + line + "\n")
+        }
+    }
+
+    private fun trim(f: File) {
+        val kept = f.readLines().takeLast(MAX_LINES)
+        f.writeText(kept.joinToString("\n") + "\n")
+    }
+
+    /** Every stored line, oldest first, as (timestamp, text). */
+    fun lines(context: Context): List<Pair<Long, String>> = runCatching {
+        val f = file(context)
+        if (!f.exists()) return@runCatching emptyList()
+        f.readLines().mapNotNull { raw ->
+            val at = raw.indexOf('\t')
+            if (at <= 0) null else {
+                val stamp = raw.substring(0, at).toLongOrNull() ?: return@mapNotNull null
+                stamp to raw.substring(at + 1)
+            }
+        }.takeLast(MAX_LINES)
+    }.getOrDefault(emptyList())
+
+    /** The hour a line belongs to, as "yyyy-MM-dd HH" in the phone's own time zone. */
+    fun hourOf(stamp: Long): String {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd HH", java.util.Locale.US)
+        return format.format(java.util.Date(stamp))
+    }
+
+    /** Hours newest first, each with how many lines it holds. */
+    fun hours(context: Context): List<Pair<String, Int>> =
+        lines(context).groupBy { hourOf(it.first) }.map { it.key to it.value.size }
+            .sortedByDescending { it.first }
+
+    fun read(context: Context, hour: String): List<String> =
+        lines(context).filter { hourOf(it.first) == hour }.map { it.second }
+
+    fun deleteHour(context: Context, hour: String) {
+        runCatching {
+            val kept = lines(context).filterNot { hourOf(it.first) == hour }
+            file(context).writeText(
+                kept.joinToString("") { it.first.toString() + "\t" + it.second + "\n" },
+            )
+        }
+    }
+
+    fun clear(context: Context) {
+        runCatching { file(context).delete() }
+    }
+}
+
+/**
+ * Who reads the description: the app, or the screen reader.
+ *
+ * He asked for the choice: Jieshuo already has the voice and the speed he tuned, and a new
+ * description interrupts the old one there instead of waiting for the app to finish speaking.
+ * The app stays the default until he compares the two by ear.
+ */
+object DescReader {
+    const val APP = "app"
+    const val JIESHUO = "jieshuo"
+
+    private fun prefs(context: Context) = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
+
+    fun mode(context: Context): String =
+        if (prefs(context).getString("desc_reader", APP) == JIESHUO) JIESHUO else APP
+
+    fun setMode(context: Context, value: String) {
+        prefs(context).edit().putString("desc_reader", if (value == JIESHUO) JIESHUO else APP).apply()
+        Trace.event(context, "voice: desc-reader=" + mode(context))
+    }
+
+    /** True when the reader should be the one to say it: chosen, and actually running. */
+    fun byReader(context: Context): Boolean = mode(context) == JIESHUO && Speak.readerActive(context)
+
+    /**
+     * Which route carried the description, and was the screen locked at that moment.
+     *
+     * The live region needs the screen: a locked screen is the case most likely to lose the
+     * description, and a log that does not say so leaves us guessing why he heard nothing.
+     */
+    fun logRoute(context: Context, via: String, chars: Int) {
+        val locked = try {
+            val km = context.getSystemService(android.app.KeyguardManager::class.java)
+            km != null && km.isKeyguardLocked
+        } catch (t: Throwable) {
+            false
+        }
+        Trace.event(context, "desc: route=" + via + " chars=" + chars + " locked=" + locked)
+    }
+}
 
 /** Turns a full-size camera JPEG into something a slow uplink can actually send. */
 object Photo {
@@ -976,13 +1155,55 @@ object Speak {
         runCatching { view.post { runCatching { view.announceForAccessibility(text) } } }
     }
 
+    /**
+     * A line about the interface: the reader says it, the app does not.
+     *
+     * His words, 27 December: «في الأزرار والتنقل، لا داعي للبرنامج أن يتكلم، فقط الجيشو.» So when
+     * a reader is running this is an announcement and nothing more; when no reader is running the
+     * line is not spoken by the app either, because an app that talks about its own buttons is the
+     * double voice he complained about. Errors and descriptions do not come through here.
+     */
     fun ui(context: Context, text: String): Boolean {
         if (readerActive(context)) {
             announce(text)
             return false
         }
-        say(context, text)
-        return true
+        Trace.mark(context, "voice: ui line not spoken, no reader: " + text.take(60))
+        return false
+    }
+
+    /**
+     * A failure that blocks him: always the app's own voice when no reader is running.
+     *
+     * His rule was about buttons and navigation, not about errors. A download that failed, a model
+     * that would not load, a frame that could not be read: those have to reach his ear even with no
+     * screen reader, or the app is silent about the one thing he needs to know.
+     */
+    fun failure(context: Context, text: String) {
+        if (readerActive(context)) {
+            announce(text)
+        } else {
+            say(context, text)
+        }
+    }
+
+    /**
+     * A long text cut at a sentence end, never in the middle of a word.
+     *
+     * Android refuses an utterance past its own input limit, and a cut that lands mid-sentence
+     * sounds like the app broke. The cut happens at the last full stop that fits, and the trace
+     * says how much was dropped rather than leaving it a mystery.
+     */
+    fun fitForSpeech(context: Context, text: String, limit: Int = 3_000): String {
+        if (text.length <= limit) return text
+        val head = text.substring(0, limit)
+        val cut = head.lastIndexOfAny(charArrayOf('\u061F', '\u002E', '\u0021', '\n'))
+        val kept = if (cut > limit / 2) head.substring(0, cut + 1) else head
+        Trace.event(
+            context,
+            "voice: text trimmed kept=" + kept.length + " of " + text.length,
+        )
+        return kept
     }
 
     fun uiNext(context: Context, text: String): Boolean {
@@ -1021,10 +1242,11 @@ object Speak {
     }
 
     fun sayTimed(context: Context, text: String, onSpoken: (Long) -> Unit) {
+        val spokenText = fitForSpeech(context, text)
         // The app's own level, when he asked for it: one line at a time, on the accessibility
         // stream, with a gain this app owns. Anything that goes wrong falls back to the engine.
-        if (Voice.enabled(context) && Voice.say(context, text, flush = true)) return
-        if (text.isBlank()) return
+        if (Voice.enabled(context) && Voice.say(context, spokenText, flush = true)) return
+        if (spokenText.isBlank()) return
         // Never go silent without a reason he can act on.
         val level = volume(context)
         if (level == 0) {
@@ -1039,14 +1261,14 @@ object Speak {
             }
             val id = "nawal-t-" + System.currentTimeMillis()
             finishedCallbacks[id] = onSpoken
-            pendingText[id] = text
+            pendingText[id] = spokenText
             queuedAt[id] = System.currentTimeMillis()
             Trace.mark(
                 context,
-                "speak: try engine=" + (boundEngine ?: "default") + " chars=" + text.length +
+                "speak: try engine=" + (boundEngine ?: "default") + " chars=" + spokenText.length +
                     " volume=" + level + " path=" + stream(context) + " rate=" + rate(context),
             )
-            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            val result = tts?.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, id)
             if (result != TextToSpeech.SUCCESS) {
                 Trace.event(context, "voice: speak refused code=" + result)
                 pendingText.remove(id)

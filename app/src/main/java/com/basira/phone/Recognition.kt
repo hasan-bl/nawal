@@ -24,8 +24,11 @@ object Recognition {
     // from 5 people x 3 photos plus 100 frames of strangers at a 1% false-accept rate.
     // Defaults, and the numbers are a setting now, not a law: his face scored lower than these on
     // his own phone, and the only measurement that counts is the one taken there.
-    const val ANNOUNCE = 0.60f
-    const val MAYBE = 0.50f
+    // 2.11.46: lowered once more on his word, because his face rarely matched at 0.60/0.50.
+    // Every match is logged with its score, so a name that starts landing on the wrong person is
+    // visible in the log and the number can go back up with evidence instead of guesswork.
+    const val ANNOUNCE = 0.52f
+    const val MAYBE = 0.42f
     const val MIN_ANNOUNCE = 0.35f
     const val MIN_MAYBE = 0.25f
     const val STEP = 0.05f

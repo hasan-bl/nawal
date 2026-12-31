@@ -7,12 +7,14 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import android.media.projection.MediaProjectionManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.clickable
@@ -52,6 +54,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -112,6 +116,10 @@ object A11y {
 class MainActivity : ComponentActivity() {
 
     companion object {
+
+        /** What one frame of the loop is allowed to cost before the log calls it an overrun. */
+        private const val FRAME_BUDGET_MS = 10_000L
+
         /** Set by the volume-down shortcut: open the camera and start describing. */
         const val EXTRA_START_LOOP = "start_loop"
         /** Set by the same shortcut when it should stop instead of start. */
@@ -160,7 +168,7 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch { readFromUri(uri) }
     }
-    private var intervalSec by mutableStateOf(6)
+    private var gapSec by mutableStateOf(0)
     private var camera: androidx.camera.core.Camera? = null
     private var hasTorch by mutableStateOf(false)
     private var torchOn by mutableStateOf(false)
@@ -200,7 +208,6 @@ class MainActivity : ComponentActivity() {
     /** How many sentences of the current description were already spoken while the model wrote. */
     private var streamedSpeech = 0
     private var spoken by mutableStateOf("")
-    private var rateWarned = false
     private var loop: Job? = null
     private var lastSpoken: String = ""
 
@@ -212,7 +219,6 @@ class MainActivity : ComponentActivity() {
     private var frameName = ""
     private var frameConf = 0f
     private var peopleVersion by mutableStateOf(0)
-    private var warnedFour = false
     private var announcedMilestone = 0
     private var downloadedUpdate: File? = null
     private var lastMatchScore = -1f
@@ -225,11 +231,11 @@ class MainActivity : ComponentActivity() {
     /**
      * Whether the app's own text is hidden from the screen reader.
      *
-     * Hidden was the default until 2.8.1. He asked for it back off: with the text hidden Jieshuo
-     * had nothing to compare its own speed against, and the comparison is what he is tuning. So it
-     * is a switch now, off by default, and every app text follows it.
+     * It hides the description line only, never the status, the buttons or the screen titles: the
+     * switch that hid everything made the app go silent about itself and he said it does not speak.
+     * On by default, because the app speaks the description itself and he heard it twice.
      */
-    private var hideTexts by mutableStateOf(false)
+    private var hideTexts by mutableStateOf(true)
 
     /**
      * Nothing the app writes is hidden from the reader any more.
@@ -239,6 +245,12 @@ class MainActivity : ComponentActivity() {
      * only a picture (the camera surface) is decorative enough to keep out of it.
      */
     private fun Modifier.silent(): Modifier = this
+
+    /** Set when the app needs the accessibility service: it asks, and never navigates by itself. */
+    private var a11yAsk by mutableStateOf(false)
+
+    /** Said once per session when the reader was chosen but is not running. */
+    private var readerFallbackSaid = false
 
     private var pendingDescribe = false
     private var pendingLoop = false
@@ -467,20 +479,18 @@ class MainActivity : ComponentActivity() {
                 // Android turns an accessibility service off when the app is updated. One sentence,
                 // once per launch, and the screen that fixes it, because otherwise he finds out
                 // only when the shortcut does nothing.
-                val note = "خدمة إبصار للإمكانية مشغّلة؟ لازم تشغّلها حتى يشتغل وصف الشاشة."
+                val note = "وصف الشاشة يحتاج خدمة إبصار. تفتح إعدادات إمكانية الوصول الآن، أم بعدين؟"
                 status = note
-                Trace.event(context, "screen: service off after launch, asking once")
+                Trace.event(context, "screen: service off after launch, asking once, not opening settings")
                 lifecycleScope.launch {
                     delay(2000)
                     Speak.sayTimed(context, note) { }
-                    runCatching {
-                        startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }
                 }
+                a11yAsk = true
             }
             val prefs = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
             hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-                .getBoolean("a11y_hide_texts", false)
+                .getBoolean("hide_texts", true)
             A11y.report(context)
             // An engine he uninstalled leaves its package name behind, and the app is then silent.
             // Check once at startup and fix it instead of waiting for him to notice.
@@ -505,9 +515,9 @@ class MainActivity : ComponentActivity() {
                 Trace.event(context, "voice: " + (if (chosen != null) "fell back to the default engine" else "no engine at all"))
                 Speak.sayTimed(context, line) { }
             }
-            intervalSec = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-                .getInt("interval", 6)
-                .coerceIn(4, 60)
+            gapSec = LoopPrefs.gap(context)
+            hideTexts = context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                .getBoolean("hide_texts", true)
             if (askedForLoop) {
                 // Two presses of volume down, from any app: the camera opens and the loop starts.
                 Trace.event(context, "shortcut: camera loop requested")
@@ -586,8 +596,51 @@ class MainActivity : ComponentActivity() {
                 color = Color.White,
                 fontSize = 18.sp,
                 maxLines = 2,
-                modifier = Modifier.silent(),
+                // Hidden from the reader while the app speaks it, so he does not hear it twice.
+                // If the phone's volume for our stream is zero the app cannot be heard at all, so
+                // the line goes back into the tree: the two settings answer to each other.
+                modifier = when {
+                    // The reader is the voice he chose: the line has to be a real element and a
+                    // live region, so Jieshuo announces each new description itself.
+                    DescReader.mode(context) == DescReader.JIESHUO ->
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    hideTexts && Speak.volume(context) != 0 -> Modifier.clearAndSetSemantics { }
+                    else -> Modifier
+                },
             )
+            // He is asked, never pushed: the app used to open the accessibility settings on its
+            // own, which took the screen away from him mid-task. Two buttons, and «بعدين» is a
+            // real answer that changes nothing.
+            if (a11yAsk) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = {
+                            a11yAsk = false
+                            Trace.event(context, "press: a11y open settings")
+                            Speak.ui(context, "سأفتح إعدادات إمكانية الوصول")
+                            runCatching {
+                                startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 64.dp),
+                    ) { Text("افتح الإعدادات", fontSize = 18.sp) }
+                    Button(
+                        onClick = {
+                            a11yAsk = false
+                            Trace.event(context, "press: a11y later")
+                            status = "تمام، بعدين."
+                            Speak.ui(context, "تمام، بعدين.")
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 64.dp),
+                    ) { Text("بعدين", fontSize = 18.sp) }
+                }
+            }
             // Thirteen controls do not fit on one phone screen: without this, the last four
             // (voice, downloads, update, log) sat below the edge and could not be reached at all.
             FlowRow(
@@ -1191,8 +1244,75 @@ class MainActivity : ComponentActivity() {
      * "تلقائي" - read when there is text, describe when there is none - and this screen is the one
      * place to change it, with a sentence that says what each choice means.
      */
+    /**
+     * What the screen button says about itself. The service being off no longer means the feature is
+     * off: the system capture covers it, so saying «غير مفعّل» there would be a plain lie to him.
+     */
+    private fun screenLabel(context: android.content.Context): String = when {
+        ScreenService.enabled(context) -> "مفعّل"
+        ScreenRoute.mode(context) == ScreenRoute.SERVICE -> "غير مفعّل"
+        else -> "جاهز بدون الخدمة"
+    }
+
+    /** One picture through the system capture, then the same description in his ear. */
+    private fun grabWithProjection(context: android.content.Context) {
+        val startedAt = System.currentTimeMillis()
+        val took = ScreenCapService.grab(context) { bytes ->
+            if (bytes == null || bytes.isEmpty()) {
+                val fallback = ScreenService.instance
+                if (fallback != null) {
+                    Trace.event(context, "screen: projection failed, falling back to the accessibility service")
+                    fallback.capture("projection-fallback")
+                    Speak.failure(context, "المسار الجديد ما نجح، فرجعت لخدمة الوصول.")
+                } else {
+                    Speak.failure(context, "ما قدرت آخذ لقطة للشاشة. جرّب مرة ثانية.")
+                }
+                return@grab
+            }
+            ScreenDesc.describe(context, bytes, startedAt, repeating = false, route = "projection") { }
+        }
+        if (!took) {
+            Speak.failure(context, "قراءة الشاشة مو جاهزة بعد. اضغط مرة ثانية.")
+        }
+    }
+
     @Composable
     private fun SettingsScreen(context: android.content.Context) {
+        // The system capture needs one consent window per run. He cannot see it, so it is explained
+        // in one line before it opens, and refused or failed grants fall back to the service he
+        // already has rather than leaving him with silence.
+        val projectionAsk = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            val started = ScreenCapService.start(context, result.resultCode, result.data)
+            if (!started) {
+                val fallback = ScreenService.instance
+                if (fallback != null) {
+                    Trace.event(context, "screen: projection refused, using the accessibility service")
+                    fallback.capture("projection-refused")
+                    Speak.failure(context, "ما تم الإذن، فرجعت لخدمة الوصول.")
+                } else {
+                    Speak.failure(context, "بدون الإذن ما أقدر أقرأ الشاشة. جرّب مرة ثانية وأعطِ الإذن.")
+                }
+            } else lifecycleScope.launch {
+                var waits = 0
+                while (!ScreenCapService.ready() && waits < 20) {
+                    delay(150)
+                    waits++
+                }
+                if (!ScreenCapService.ready()) {
+                    val fallback = ScreenService.instance
+                    if (fallback != null) {
+                        fallback.capture("projection-not-ready")
+                        Speak.failure(context, "المسار الجديد ما جهز، فرجعت لخدمة الوصول.")
+                    } else {
+                        Speak.failure(context, "ما قدرت أجهّز قراءة الشاشة. جرّب مرة ثانية.")
+                    }
+                    return@launch
+                }
+                grabWithProjection(context)
+            }
+        }
         Column(
             modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1325,36 +1445,101 @@ class MainActivity : ComponentActivity() {
                 onClick = {
                     val service = ScreenService.enabled(context)
                     val live = ScreenService.instance
+                    val route = ScreenRoute.mode(context)
                     // One line for the press itself and one for the route it took: a press that
                     // reaches nothing must leave a mark, or a dead button looks like a dead app.
-                    Trace.event(context, "press: screen-describe service=" + service + " live=" + (live != null))
+                    Trace.event(
+                        context,
+                        "press: screen-describe route=" + route + " service=" + service + " live=" + (live != null) +
+                            " projection=" + ScreenCapService.ready(),
+                    )
                     val line = when {
-                        service && live != null -> {
+                        // Automatic is today's behaviour whenever the service is there: silent
+                        // capture, and the volume keys keep working.
+                        route == ScreenRoute.AUTO && live != null -> {
                             live.capture("button")
                             "أصف الشاشة الآن"
                         }
-                        service -> {
-                            Trace.event(context, "screen: press no instance, service enabled but not connected")
+                        route == ScreenRoute.SERVICE && live != null -> {
+                            live.capture("button")
+                            "أصف الشاشة الآن"
+                        }
+                        route == ScreenRoute.SERVICE -> {
+                            Trace.event(context, "screen: press no instance, route=service only")
                             "الخدمة مفعّلة لكنها غير جاهزة الآن. أغلق التطبيق وافتحه، أو أعد تشغيل الهاتف."
                         }
-                        else -> {
-                            Trace.event(context, "screen: press no service")
-                            "وصف الشاشة يحتاج تشغيل خدمة إبصار من إعدادات إمكانية الوصول. سأفتحها لك: افتح إبصار، وشغّل الخدمة، وارجع."
+                        route == ScreenRoute.AUTO && service -> {
+                            // Enabled but not connected yet: the service route is what he expects,
+                            // and asking for a consent window here would be a step he did not ask for.
+                            Trace.event(context, "screen: press service enabled but not connected")
+                            "الخدمة مفعّلة لكنها غير جاهزة الآن. أغلق التطبيق وافتحه، أو أعد تشغيل الهاتف."
                         }
+                        ScreenCapService.ready() -> {
+                            grabWithProjection(context)
+                            "أصف الشاشة الآن"
+                        }
+                        else -> {
+                            // First use of the system capture in this run: say what the window is
+                            // before it opens. He cannot see it, and an unexplained dialog is the
+                            // worst surprise for him.
+                            Speak.failure(
+                                context,
+                                "نافذة من أندرويد تطلب السماح بتصوير الشاشة. اضغط «ابدأ الآن» للموافقة.",
+                            )
+                            val manager = context.getSystemService(MediaProjectionManager::class.java)
+                            val ask = manager?.createScreenCaptureIntent()
+                            if (ask != null) {
+                                Trace.event(context, "screen: asking for the system capture consent")
+                                projectionAsk.launch(ask)
+                                ""
+                            } else {
+                                "قراءة الشاشة غير متاحة على هذا الجهاز."
+                            }
+                        }
+                    }
+                    if (line.isNotEmpty()) {
+                        status = line
+                        Speak.ui(context, line)
+                    }
+                    // No nagging to switch the service on when the system capture covers it: the
+                    // question is only asked when the chosen route really needs the service.
+                    if (!service && ScreenRoute.mode(context) == ScreenRoute.SERVICE) {
+                        a11yAsk = true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics { contentDescription = "وصف الشاشة " + screenLabel(context) + ". اضغط لوصف الشاشة." },
+            ) {
+                Text(
+                    "وصف الشاشة: " + screenLabel(context),
+                    fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+            }
+            // Three values, and the first is the one he should never have to touch: the service he
+            // already runs, and the system capture only when the service is not there.
+            Button(
+                onClick = {
+                    val next = ScreenRoute.next(ScreenRoute.mode(context))
+                    ScreenRoute.setMode(context, next)
+                    val line = when (next) {
+                        ScreenRoute.SERVICE ->
+                            "طريقة قراءة الشاشة: خدمة الوصول. التقاط صامت، وأزرار الصوت تعمل."
+                        ScreenRoute.PROJECTION ->
+                            "طريقة قراءة الشاشة: بدون خدمة الوصول. أندرويد يطلب الإذن مرة في كل تشغيل."
+                        else ->
+                            "طريقة قراءة الشاشة: تلقائي. خدمة الوصول إن كانت شغّالة، وإلا بدونها."
                     }
                     status = line
                     Speak.ui(context, line)
-                    // The press is his answer to "how do I turn it on": open the screen that does it.
-                    if (!service) {
-                        runCatching {
-                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    }
                 },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics { contentDescription = "وصف الشاشة " + (if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل") + ". اضغط لوصف الشاشة، أو لتفعيل الخدمة من إعدادات إمكانية الوصول." },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics {
+                    contentDescription = "طريقة قراءة الشاشة: " + ScreenRoute.label(context) +
+                        ". الخيارات: تلقائي، خدمة الوصول، بدون خدمة الوصول. اضغط للتبديل"
+                    stateDescription = ScreenRoute.label(context)
+                },
             ) {
                 Text(
-                    "وصف الشاشة: " + if (ScreenService.enabled(context)) "مفعّل" else "غير مفعّل",
+                    "طريقة قراءة الشاشة: " + ScreenRoute.label(context),
                     fontSize = 18.sp,
                     modifier = Modifier.clearAndSetSemantics { },
                 )
@@ -1399,32 +1584,39 @@ class MainActivity : ComponentActivity() {
                 // Full width and a minimum height, so it is a button he can see and hear.
                 modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
             ) { Text("أشيائي", fontSize = 24.sp) }
+            // The pause between frames. Zero is the default and is the fastest: the next frame
+            // starts the moment the description before it ends. A bigger number is the way out for
+            // a phone that cannot keep up.
             Button(
                 onClick = {
-                    // 4, 5, 6, 10, 15 seconds, in that order. Four is faster than a frame, so the
-                    // loop will drop ticks rather than queue them; that is his choice to make.
-                    val next = when (intervalSec) {
-                        4 -> 5
-                        5 -> 6
+                    val next = when (gapSec) {
+                        0 -> 2
+                        2 -> 4
+                        4 -> 6
                         6 -> 10
                         10 -> 15
-                        else -> 4
+                        else -> 0
                     }
-                    intervalSec = next
-                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-                        .edit().putInt("interval", next).apply()
-                    Trace.event(context, "press: interval " + next)
-                    status = "صورة كل " + next + " ثوانٍ، أي " + (60 / next) + " صورة في الدقيقة"
-                    if (next == 4 && !warnedFour) {
-                        warnedFour = true
-                        val line = "أربع ثوانٍ قد لا تلحق، فالإطار يأخذ ثلاث إلى أربع. جرّب خمساً أو ستاً."
-                        status = line
-                        Speak.ui(context, line)
-                        Trace.event(context, "press: interval 4, warned once")
+                    gapSec = next
+                    LoopPrefs.setGap(context, next)
+                    Trace.event(context, "press: gap " + next)
+                    status = if (next == 0) {
+                        "بلا فاصل: صورة بعد صورة"
+                    } else {
+                        "الفاصل بين الصور: " + next + " ثوانٍ"
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
-            ) { Text("صورة كل " + intervalSec + " ثوانٍ، " + (60 / intervalSec) + " صورة في الدقيقة", fontSize = 18.sp) }
+            ) {
+                Text(
+                    if (gapSec == 0) {
+                        "الفاصل بين الصور: بلا فاصل، صورة بعد صورة"
+                    } else {
+                        "الفاصل بين الصور: " + gapSec + " ثوانٍ"
+                    },
+                    fontSize = 18.sp,
+                )
+            }
             Button(
                 onClick = {
                     val on = !ScreenShortcut.enabled(context)
@@ -1438,12 +1630,10 @@ class MainActivity : ComponentActivity() {
                     status = line
                     Speak.ui(context, line)
                     if (on && !ScreenService.enabled(context)) {
-                        val note = "ولازم تفعّل خدمة وصف الشاشة من إعدادات إمكانية الوصول: افتح الإعدادات، إمكانية الوصول، إبصار، وشغّلها. ما بتتعارض مع جيشو."
+                        val note = "الاختصارات تحتاج خدمة إبصار أيضًا. تفتح إعدادات إمكانية الوصول الآن، أم بعدين؟"
                         status = note
                         Speak.uiNext(context, note)
-                        runCatching {
-                            startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
+                        a11yAsk = true
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).semantics { contentDescription = "اختصارات الصوت " + (if (ScreenShortcut.enabled(context)) "مفتوحة" else "موقوفة") + ". اضغط للتبديل." },
@@ -1491,7 +1681,14 @@ class MainActivity : ComponentActivity() {
                     Trace.event(context, "press: about")
                     screen = "about"
                 },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+                // The row had no name of its own: the label was cleared and nothing replaced it,
+                // so a reader announced the button's inner numbers instead of the word "about".
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .semantics {
+                        contentDescription = "حول البرنامج، صفحة فيها اسم المسؤول عن التطبيق ووسيلة التواصل"
+                    },
             ) { Text("حول البرنامج", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
             // The memory line sits last, after the switch he comes here for: a blind reader should
             // hear the thing he opened the screen to change first, not a number about the phone.
@@ -1763,7 +1960,7 @@ class MainActivity : ComponentActivity() {
                     runCatching { pickPage.launch("image/*") }.onFailure {
                         Trace.event(context, "reader: gallery launcher failed " + it.javaClass.simpleName)
                         readerStatus = "ما قدرت أفتح المعرض."
-                        Speak.ui(context, readerStatus)
+                        Speak.failure(context, readerStatus)
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).semantics {
@@ -1999,6 +2196,60 @@ class MainActivity : ComponentActivity() {
             ) { Text(if (Voice.enabled(context)) "الصوت المستقل: مفعّل" else "الصوت المستقل: موقوف", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
             Button(
                 onClick = {
+                    val toReader = DescReader.mode(context) != DescReader.JIESHUO
+                    DescReader.setMode(
+                        context,
+                        if (toReader) DescReader.JIESHUO else DescReader.APP,
+                    )
+                    val line = if (toReader) {
+                        "قارئ الوصف: جيشو. إن لم يكن جيشو مفعّلًا يرجع التطبيق إلى صوته ويقول ذلك."
+                    } else {
+                        "قارئ الوصف: التطبيق."
+                    }
+                    status = line
+                    refresh++
+                    Speak.ui(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).semantics {
+                    contentDescription = "قارئ الوصف"
+                    stateDescription = if (DescReader.mode(context) == DescReader.JIESHUO) "جيشو" else "التطبيق"
+                },
+            ) {
+                Text(
+                    "قارئ الوصف: " + (if (DescReader.mode(context) == DescReader.JIESHUO) "جيشو" else "التطبيق"),
+                    fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+            }
+            Button(
+                onClick = {
+                    val on = !hideTexts
+                    hideTexts = on
+                    context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean("hide_texts", on).apply()
+                    Trace.event(context, "press: hide-texts " + on)
+                    val line = if (on) {
+                        "إخفاء النصوص عن قارئ الشاشة: مفتوح. جيشو لن يقرأ نص الوصف، والتطبيق يقوله."
+                    } else {
+                        "إخفاء النصوص عن قارئ الشاشة: مقفول. جيشو يقرأ نص الوصف أيضًا."
+                    }
+                    status = line
+                    refresh++
+                    Speak.ui(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).semantics {
+                    contentDescription = "إخفاء النصوص عن قارئ الشاشة"
+                    stateDescription = if (hideTexts) "مفتوح" else "مقفول"
+                },
+            ) {
+                Text(
+                    "إخفاء النصوص عن قارئ الشاشة: " + (if (hideTexts) "مفتوح" else "مقفول"),
+                    fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+            }
+            Button(
+                onClick = {
                     val next = (Voice.gain(context) - Voice.STEP).coerceAtLeast(Voice.MIN_GAIN)
                     Voice.setGain(context, next)
                     Trace.event(context, "press: gain " + next)
@@ -2081,6 +2332,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun LogScreen(context: android.content.Context) {
+        var refresh by remember { mutableStateOf(0) }
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("السجل", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(text = status, color = Color.White, fontSize = 16.sp, modifier = Modifier.silent())
@@ -2093,6 +2345,69 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) { Text("اقرأ آخر الخطوات", fontSize = 18.sp) }
+            // His own record: what the app said to him, hour by hour, so a walk can be gone over
+            // again. Every row is a control with its own name, so a reader can reach it.
+            val hours = SpeechLog.hours(context)
+            Text(
+                "سجل ما قيل لك: " + hours.sumOf { it.second } + " وصفًا في " + hours.size + " ساعة.",
+                color = Color.White,
+                fontSize = 16.sp,
+                modifier = Modifier.semantics {
+                    contentDescription = "سجل ما قيل لك: " + hours.sumOf { it.second } +
+                        " وصفًا في " + hours.size + " ساعة."
+                },
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                hours.take(24).forEach { (hour, count) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = {
+                                Trace.event(context, "press: speech-log read " + hour)
+                                val said = SpeechLog.read(context, hour)
+                                if (said.isEmpty()) {
+                                    Speak.ui(context, "ما في وصف محفوظ في هذه الساعة.")
+                                } else {
+                                    Speak.ui(context, "في هذه الساعة " + said.size + " وصفًا.")
+                                    said.forEach { Speak.sayNext(context, it) }
+                                }
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                        ) {
+                            Text(
+                                hour + " — " + count + " وصفًا",
+                                fontSize = 16.sp,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                Trace.event(context, "press: speech-log delete " + hour)
+                                SpeechLog.deleteHour(context, hour)
+                                status = "حُذفت ساعة " + hour
+                                Speak.ui(context, "حُذفت ساعة " + hour)
+                                refresh++
+                            },
+                            modifier = Modifier.heightIn(min = 56.dp),
+                        ) { Text("احذف", fontSize = 16.sp) }
+                    }
+                }
+            }
+            Button(
+                onClick = {
+                    Trace.event(context, "press: speech-log clear")
+                    SpeechLog.clear(context)
+                    status = "حُذف السجل كله"
+                    Speak.ui(context, "حُذف السجل كله")
+                    refresh++
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) { Text("احذف السجل كله", fontSize = 18.sp) }
             Button(
                 onClick = {
                     Trace.event(context, "press: back")
@@ -2204,7 +2519,21 @@ class MainActivity : ComponentActivity() {
                         "things: search q=" + asked.take(30) + " results=0 ms=" +
                             (System.currentTimeMillis() - searchStartedAt),
                     )
-                    Speak.sayTimed(this@MainActivity, "ما لقيته بهالوقت. خلّيني أدوّر كمان؟") { }
+                    // Two answers, not one. «It is not one of your saved things» is a different
+                    // fact from «here is what is in front of you», and the old single line gave him
+                    // neither: it said only that nothing was found and left him with no picture of
+                    // the place he was standing in.
+                    Speak.sayTimed(
+                        this@MainActivity,
+                        "ما لقيته بين الأشياء المحفوظة. هذا اللي أشوفه الآن:",
+                    ) { }
+                    val described = runCatching { describeOnce() }.getOrNull()
+                    if (described.isNullOrBlank()) {
+                        Speak.sayTimed(
+                            this@MainActivity,
+                            "وما قدرت أصف اللي أمامي. ثبّت الهاتف أو قرّب أكثر ثم جرّب.",
+                        ) { }
+                    }
                     if (searchStartedLoop) {
                         searchStartedLoop = false
                         stopLoop()
@@ -2827,7 +3156,7 @@ class MainActivity : ComponentActivity() {
             Trace.mark(this, "describe: no frame to read")
             val line = "تعذّر قراءة الصورة. جرّب مرة ثانية."
             status = line
-            Speak.ui(this, line)
+            Speak.failure(this, line)
             return ""
         }
         val edge = Photo.edge(this)
@@ -2879,13 +3208,27 @@ class MainActivity : ComponentActivity() {
         frameChars = answer.length
         status = answer
         spoken = answer
+        // His own record of what the app said: the description, not the interface lines.
+        SpeechLog.add(this@MainActivity, answer)
         // Speak the moment the Arabic is ready. The faces are worked out afterwards: the name is
         // queued behind the description, and waiting for the visual side only delayed his ear.
         if (streamedSpeech > 0) {
             Trace.mark(this, "speak: streamed pieces=" + streamedSpeech + " chars=" + answer.length)
+        } else if (DescReader.byReader(this)) {
+            // Jieshuo says it through the live region above: the app must not also speak, or he
+            // hears the description twice.
+            Trace.mark(this, "speak: description left to the reader chars=" + answer.length)
+            DescReader.logRoute(this, "live-region", answer.length)
         } else {
             Speak.markDescriptionReady()
+            DescReader.logRoute(this, "app-voice", answer.length)
             sayDescription(this, answer)
+            // He chose the reader and it is not running: the app takes it back rather than leave
+            // him in silence, and says so once.
+            if (DescReader.mode(this) == DescReader.JIESHUO && !readerFallbackSaid) {
+                readerFallbackSaid = true
+                Speak.sayNext(this, "جيشو غير مفعّل الآن، فرجعت إلى صوت التطبيق.")
+            }
         }
         val thingsLine = mergeThings(bytes)
         if (thingsLine != null) {
@@ -2992,6 +3335,12 @@ class MainActivity : ComponentActivity() {
                 frameRaw = rawEnglish
                 frameModelMs = modelMs
                 Trace.mark(this@MainActivity, "local: model done ms=" + modelMs + " chars=" + rawEnglish.length)
+                // The words themselves: a hallucination cannot be told from a bad scene without
+                // them, and the last diagnosis died on exactly this gap.
+                Trace.event(
+                    this@MainActivity,
+                    "describe: local chars=" + rawEnglish.length + " head=" + rawEnglish.take(160),
+                )
                 // Strip the noise, cut the preamble out of the sentence, keep the description.
                 val stripped = Arabic.stripNoise(rawEnglish)
                 val cleaned = Arabic.cleanEnglish(stripped)
@@ -3183,7 +3532,7 @@ class MainActivity : ComponentActivity() {
                 " backend=" + Local.backendUsed + " why=" + Local.backendErrors.take(200) +
                 " model=" + Local.current(this).id +
                 " tts=" + ttsUsed +
-                " stream=" + Speak.stream(this) + " interval=" + intervalSec + " rate=" + Speak.rate(this) +
+                " stream=" + Speak.stream(this) + " gap=" + gapSec + " rate=" + Speak.rate(this) +
                 " volume=" + Speak.volume(this) +
                 " recognition=" + (if (Recognition.enabled(this)) "on" else "off") +
                 " faces=" + frameFaces + " sidecar=" + frameSidecarMs + "ms" +
@@ -3227,19 +3576,39 @@ class MainActivity : ComponentActivity() {
         loopRunning = true
         preferVideoFrame = glassesSource()
         lastSpoken = ""
-        rateWarned = false
-        status = "بدأ الوصف المستمر، صورة كل " + intervalSec + " ثوانٍ"
+        status = if (gapSec == 0) {
+            "بدأ الوصف المستمر، صورة بعد صورة"
+        } else {
+            "بدأ الوصف المستمر، صورة كل " + gapSec + " ثوانٍ"
+        }
         // One announcement at the start, and nothing per frame after it.
-        Speak.sayNext(this, "بدأ الوصف المستمر")
-        Trace.event(this, "loop: start interval=" + intervalSec)
+        Speak.sayNext(
+            this,
+            if (gapSec == 0) "بدأ الوصف المستمر، صورة بعد صورة"
+            else "بدأ الوصف المستمر، صورة كل " + gapSec + " ثوانٍ",
+        )
+        // He chose Jieshuo for descriptions, and the continuous loop cannot use a live region
+        // without a visible screen: the app speaks it. Said once here, at the start, so the change
+        // of voice is explained and never leaves him wondering why the loop went quiet.
+        if (DescReader.mode(this) == DescReader.JIESHUO) {
+            Speak.sayNext(this, "الوصف المستمر بصوت التطبيق")
+            Trace.event(this, "loop: reader chosen, app voice for the session")
+        }
+        Trace.event(this, "loop: start gap=" + gapSec + "s retry=6s")
         val heat = LoopGuard(this) { line -> Speak.sayTimed(this, line) { } }
         loop = lifecycleScope.launch {
-            var skipped = 0
+            // Sequential: the next frame starts the moment the one before it is finished. No
+            // fixed interval, because the frame already takes seconds and a timer only added
+            // waiting on top of it.
+            var frames = 0
+            var blank = 0
+            val sessionAt = System.currentTimeMillis()
+            Trace.event(this@MainActivity, "loop: sequential mode")
             while (isActive && running) {
                 // The same two stops as the background loop: heat, and a covered lens. A single
                 // press of "صف ما أمامي" and the reader never come through here.
                 if (heat.heatSkip()) {
-                    delay(5_000L)
+                    delay(1_000L)
                     continue
                 }
                 val startedAt = System.currentTimeMillis()
@@ -3248,26 +3617,30 @@ class MainActivity : ComponentActivity() {
                 // cut whatever was queued behind it, and the name is queued there.
                 if (text.isNotBlank()) lastSpoken = text
                 val spent = System.currentTimeMillis() - startedAt
-                val budget = intervalSec * 1000L
-                Trace.mark(this@MainActivity, "loop: frame ms=" + spent + " budget=" + budget + " chars=" + text.length)
-                if (spent > budget) {
+                frames++
+                if (text.isBlank()) blank++
+                // Where the cycle went, not only how long it took: the 28 seconds that vanish
+                // between two descriptions have to show up in one of these numbers or in the
+                // remainder, and the remainder is the frame wait plus the speech.
+                Trace.event(
+                    this@MainActivity,
+                    "loop: cycle ms=" + spent + " capture=" + frameCaptureMs + " model=" + frameModelMs +
+                        " translate=" + frameTranslateMs + " chars=" + text.length + " gap=" + gapSec,
+                )
+                if (spent > FRAME_BUDGET_MS) {
                     Trace.event(
                         this@MainActivity,
-                        "loop: tick skipped, frame took " + spent + "ms interval=" + intervalSec +
-                            "s budget=" + budget + "ms, no frame queued",
+                        "loop: tick skipped frame=" + spent + "ms limit=" + FRAME_BUDGET_MS + "ms",
                     )
-                    // A frame that cannot finish inside the interval is dropped, never queued: a
-                    // description of a scene that has gone is worse than no description.
-                    skipped++
-                    if (skipped >= 2 && !rateWarned) {
-                        rateWarned = true
-                        Trace.event(this@MainActivity, "loop: cannot hold " + intervalSec + "s")
-                        status = "الوصف أبطأ من المعدل المختار. اختر مدة أطول بين الصور."
-                    }
-                } else {
-                    delay(budget - spent)
                 }
+                // His gap, measured from the end of the description, never from its start.
+                if (gapSec > 0) delay(gapSec * 1000L)
             }
+            Trace.event(
+                this@MainActivity,
+                "loop: session frames=" + frames + " ms=" + (System.currentTimeMillis() - sessionAt) +
+                    " blank=" + blank + " gap=" + gapSec + "s",
+            )
         }
     }
 
@@ -3678,7 +4051,7 @@ class MainActivity : ComponentActivity() {
             if (raw == null) {
                 val line = "تعذّر قراءة الصورة. جرّب مرة ثانية."
                 status = line
-                Speak.ui(this@MainActivity, line)
+                Speak.failure(this@MainActivity, line)
                 return@withLock
             }
             val frame = withContext(vision) { Vision.analyse(this@MainActivity, raw) }
@@ -3750,13 +4123,18 @@ class MainActivity : ComponentActivity() {
             val imageCapture = cameraFor() ?: return@withLock
             val vectors = ArrayList<FloatArray>()
             var retake = false
+            // More samples, because a face seen once in one light is a face the app will miss in
+            // another. Eight angles cost him a few seconds at enrolment and save him the repeated
+            // misses later, which is the part he actually feels.
             val guide = listOf(
                 "انظر إلى الكاميرا مباشرة",
                 "قرّب الهاتف قليلاً",
                 "ارفع الهاتف إلى مستوى وجهك",
                 "لف رأسك قليلاً إلى اليمين",
                 "لف رأسك قليلاً إلى اليسار",
-                "الصورة الأخيرة، انظر إلى الكاميرا",
+                "ارفع رأسك قليلاً كأنك تنظر إلى شيء بعيد",
+                "أنزل رأسك قليلاً",
+                "الصورة الأخيرة، انظر إلى الكاميرا مباشرة",
             )
             var slot = 0
             var tries = 0

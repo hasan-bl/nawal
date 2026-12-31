@@ -57,6 +57,10 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var lastShortAt = 0L
     private var lastNoFrameAt = 0L
     private var noFrameTicks = 0
+    /** When this session started, so the end of it can say how long it ran. */
+    private var sessionStartedAt = 0L
+    /** How often the camera answered with nothing, for the session line at the end. */
+    private var noFrameTotal = 0
     /** The last sentence spoken by the loop: the same one twice in a row is a fault, not news. */
     private var lastLine = ""
     private var lastLineAt = 0L
@@ -212,22 +216,48 @@ class CameraLoopService : Service(), LifecycleOwner {
     private fun glassesSource(): Boolean =
         forcedGlasses || (GlassesPrefs.enabled(this) && Glasses.registered())
 
-    /** The loop itself: one frame per interval, whichever source was chosen. */
+    /**
+     * The loop itself, one frame after another, whichever source was chosen.
+     *
+     * Sequential on purpose: the next frame starts the moment the one before it is finished, with
+     * no fixed interval in between. A timer only added waiting to a loop whose frames already take
+     * seconds, and it made the answer arrive up to an interval later than it could.
+     */
     private fun startLoop() {
+        sessionStartedAt = System.currentTimeMillis()
+        Trace.event(this, "loop: sequential mode")
         loop = lifecycleScope.launch {
             val heat = LoopGuard(this@CameraLoopService) { line ->
                 Speak.sayTimed(this@CameraLoopService, line) { }
             }
             guard = heat
             while (true) {
-                val interval = LoopPrefs.seconds(this@CameraLoopService)
-                // Too hot: no frame is taken at all, because the camera is the heat. The loop
-                // keeps ticking so it can notice the phone cooling down again.
-                if (!heat.heatSkip()) shoot(heat)
-                // A camera that is not answering does not answer faster when asked every six
-                // seconds: back off, up to eight times the interval, and try again.
-                val factor = if (noFrameTicks > 0) minOf(1 shl minOf(noFrameTicks, 3), 8) else 1
-                delay(interval * 1000L * factor)
+                // Too hot: no frame is taken at all, because the camera is the heat. A second of
+                // rest between checks keeps this from becoming a spin that heats it further.
+                if (heat.heatSkip()) {
+                    delay(1000L)
+                    continue
+                }
+                val frameAt = System.currentTimeMillis()
+                shoot(heat)
+                val took = System.currentTimeMillis() - frameAt
+                // A frame that ran past a reasonable budget is worth seeing in the log even
+                // though nothing was skipped by a timer: it is what a slow model costs.
+                if (took > FRAME_BUDGET_MS) {
+                    Trace.event(
+                        this@CameraLoopService,
+                        "loop: tick skipped frame=" + took + "ms limit=" + FRAME_BUDGET_MS + "ms",
+                    )
+                }
+                // The gap he chose, and nothing else: zero means the next frame starts at once.
+                val gap = LoopPrefs.gap(this@CameraLoopService)
+                if (gap > 0) delay(gap * 1000L)
+                // A camera that is not answering gets a pause of its own, separate from his
+                // setting: asking it again immediately would not make it answer faster.
+                if (noFrameTicks > 0) {
+                    val factor = minOf(1 shl minOf(noFrameTicks, 3), 8)
+                    delay(RETRY_SECONDS * 1000L * factor)
+                }
             }
         }
     }
@@ -240,6 +270,7 @@ class CameraLoopService : Service(), LifecycleOwner {
         val raw = if (onGlasses) glassesFrame() else cameraFrame()
         if (raw == null || raw.isEmpty()) {
             noFrameTicks++
+            noFrameTotal++
             Trace.event(
                 this,
                 "loop service: no frame source=" + source + " ms=" +
@@ -426,6 +457,11 @@ class CameraLoopService : Service(), LifecycleOwner {
             }
             return
         }
+        SpeechLog.add(this, line)
+        // The loop has no visible screen to put a live region on, so it always uses the app voice.
+        // Logged so the record says which route he actually heard, and whether the screen was
+        // locked when he heard nothing.
+        DescReader.logRoute(this, "app-voice-loop", line.length)
         Speak.sayTimed(this, line) { }
     }
 
@@ -438,6 +474,13 @@ class CameraLoopService : Service(), LifecycleOwner {
         MainActivity.loopRunning = false
         Speak.stopSpeaking(this)
         Trace.event(this, "loop service: destroyed shots=" + shots)
+        if (sessionStartedAt > 0L) {
+            Trace.event(
+                this,
+                "loop: session frames=" + shots + " ms=" + (System.currentTimeMillis() - sessionStartedAt) +
+                    " noframe=" + noFrameTotal + " gap=" + LoopPrefs.gap(this),
+            )
+        }
         instance = null
         runCatching { registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY) }
         super.onDestroy()
@@ -446,6 +489,12 @@ class CameraLoopService : Service(), LifecycleOwner {
     companion object {
         const val ACTION_STOP = "com.basira.phone.STOP_LOOP"
         private const val CHANNEL = "basira-loop"
+
+        /** What one frame of the loop is allowed to cost before the log calls it an overrun. */
+        private const val FRAME_BUDGET_MS = 10_000L
+
+        /** The pause before asking a camera that answered with nothing again. Not his setting. */
+        private const val RETRY_SECONDS = 6
 
         /** The shortest answer worth saying in the loop: below this it is a slip, not a sentence. */
         private const val SHORT_LINE = 15
@@ -492,13 +541,20 @@ class CameraLoopService : Service(), LifecycleOwner {
     }
 }
 
-/** The interval of the camera loop, shared by the activity and the service. */
+/**
+ * The pause between one description and the next frame, shared by the activity and the service.
+ *
+ * Zero is the default and means what it says: the next frame starts the moment the description
+ * before it ends. A larger number is the way out for a phone that cannot keep up, because it
+ * leaves the phone resting between frames instead of running flat out.
+ */
 object LoopPrefs {
     private fun prefs(context: Context) = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
 
-    fun seconds(context: Context): Int = prefs(context).getInt("interval", 6).coerceIn(4, 60)
+    fun gap(context: Context): Int = prefs(context).getInt("gap", 0).coerceIn(0, 30)
 
-    fun setSeconds(context: Context, value: Int) {
-        prefs(context).edit().putInt("interval", value.coerceIn(4, 60)).apply()
+    fun setGap(context: Context, value: Int) {
+        prefs(context).edit().putInt("gap", value.coerceIn(0, 30)).apply()
     }
+
 }
