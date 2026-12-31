@@ -72,8 +72,15 @@ object Voice {
     @Volatile private var worker: Thread? = null
 
     @Volatile private var engine: TextToSpeech? = null
+    // Whether the engine said it was ready, not only whether the callback came: a failed init used
+    // to release the wait anyway, and every line after it went to an engine that answers nothing.
+    @Volatile private var engineOk = false
+    @Volatile private var engineStatus = -1
     private var engineReady = CountDownLatch(1)
     private val done = java.util.concurrent.ConcurrentHashMap<String, CountDownLatch>()
+    // What the engine did with the last utterance, so a silent line can say why instead of
+    // leaving us guessing between a dead engine and a muted stream.
+    private val outcome = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * Speaks [text] on the app's own level.
@@ -94,6 +101,19 @@ object Voice {
     /** Drops everything waiting and stops the current line: used when he stops the loop. */
     fun stop() {
         queue.clear()
+    }
+
+    /** Throws the engine away so the next line builds a new one. */
+    private fun reset() {
+        synchronized(this) {
+            runCatching { engine?.shutdown() }
+            engine = null
+            engineOk = false
+            engineStatus = -1
+            engineReady = CountDownLatch(1)
+            done.clear()
+            outcome.clear()
+        }
     }
 
     private fun startWorker(context: Context) {
@@ -124,6 +144,15 @@ object Voice {
             val chosen = Speak.engine(context)
             val listener = TextToSpeech.OnInitListener { status ->
                 val instance = engine
+                engineStatus = status
+                engineOk = instance != null && status == TextToSpeech.SUCCESS
+                if (!engineOk) {
+                    Trace.event(
+                        context,
+                        "voice-own: engine init failed status=" + status +
+                            " engine=" + (Speak.engine(context) ?: "default"),
+                    )
+                }
                 if (instance != null && status == TextToSpeech.SUCCESS) {
                     val wanted = Speak.voice(context)
                     val applied = wanted != null && runCatching {
@@ -135,16 +164,25 @@ object Voice {
                         instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) = Unit
                             override fun onDone(utteranceId: String?) {
-                                utteranceId?.let { done.remove(it)?.countDown() }
+                                utteranceId?.let {
+                                    outcome[it] = "done"
+                                    done.remove(it)?.countDown()
+                                }
                             }
 
                             @Deprecated("older API")
                             override fun onError(utteranceId: String?) {
-                                utteranceId?.let { done.remove(it)?.countDown() }
+                                utteranceId?.let {
+                                    outcome[it] = "error"
+                                    done.remove(it)?.countDown()
+                                }
                             }
 
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                utteranceId?.let { done.remove(it)?.countDown() }
+                                utteranceId?.let {
+                                    outcome[it] = "error " + errorCode
+                                    done.remove(it)?.countDown()
+                                }
                             }
                         })
                     }
@@ -168,9 +206,18 @@ object Voice {
             fallback(context, text, "no engine")
             return
         }
-        if (!engineReady.await(ENGINE_READY_MS, TimeUnit.MILLISECONDS)) {
-            fallback(context, text, "engine not ready")
-            return
+        if (!engineReady.await(ENGINE_READY_MS, TimeUnit.MILLISECONDS) || !engineOk) {
+            // A dead engine used to look exactly like a slow one: the wait was released whatever the
+            // init status was, so the synthesis went nowhere and no line was ever heard. Build it
+            // once more before dropping to the phone's own voice.
+            Trace.event(context, "voice-own: engine unusable status=" + engineStatus + ", rebuilding once")
+            reset()
+            val rebuilt = engine(context)
+            val okAgain = rebuilt != null && engineReady.await(ENGINE_READY_MS, TimeUnit.MILLISECONDS) && engineOk
+            if (!okAgain) {
+                fallback(context, text, "engine not ready status=" + engineStatus)
+                return
+            }
         }
         val file = File(context.cacheDir, "say-" + System.nanoTime() + ".wav")
         val budget = budgetFor(text)
@@ -204,9 +251,21 @@ object Voice {
                 Trace.event(
                     context,
                     "voice-own: synthesis attempt " + attempt + " gave nothing chars=" + text.length +
-                        " budget=" + budget + " ms=" + (System.currentTimeMillis() - startedAt),
+                        " budget=" + budget + " ms=" + (System.currentTimeMillis() - startedAt) +
+                        " outcome=" + (outcome[id] ?: "no callback") +
+                        " wrote=" + (if (file.isFile) file.length() else -1) +
+                        " engine=" + (Speak.engine(context) ?: "default") +
+                        " volume=" + Speak.volume(context) + " stream=" + Speak.stream(context),
                 )
+                outcome.remove(id)
                 file.delete()
+                // A synthesis that never answers is a dead engine far more often than a slow one,
+                // and an engine that died (an update, a crash, a rebind) answers nothing until it is
+                // made again. Rebuild it once before dropping to the phone's own voice.
+                if (attempt == 1) {
+                    reset()
+                    Trace.event(context, "voice-own: engine rebuilt after no answer")
+                }
             }
         }
         if (!ok) {
@@ -263,7 +322,12 @@ object Voice {
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    // The same stream the rest of the app speaks on: a muted accessibility stream
+                    // would make this playback silent however good the synthesis was.
+                    .setUsage(
+                        if (Speak.activeStream(context) == "media") AudioAttributes.USAGE_MEDIA
+                        else AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )

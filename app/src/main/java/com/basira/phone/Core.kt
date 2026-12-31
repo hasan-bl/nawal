@@ -683,6 +683,38 @@ object Speak {
         applyAudio(context)
     }
 
+    private var streamSwitchLoggedAt = 0L
+
+    /**
+     * The stream the app really speaks on.
+     *
+     * The accessibility stream follows the screen reader's own level, and with no reader running it
+     * can sit at zero: then every line the app says is silent while everything in the code looks
+     * right. A stream at zero is never a choice he made about the app, so the app moves to the other
+     * one and says so in the log once a minute.
+     */
+    fun activeStream(context: Context): String {
+        val chosen = stream(context)
+        if (volume(context) != 0) return chosen
+        val other = if (chosen == "accessibility") "media" else "accessibility"
+        val otherVolume = runCatching {
+            val manager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            manager?.getStreamVolume(
+                if (other == "accessibility") android.media.AudioManager.STREAM_ACCESSIBILITY
+                else android.media.AudioManager.STREAM_MUSIC,
+            )
+        }.getOrDefault(0) ?: 0
+        if (otherVolume > 0) {
+            val now = System.currentTimeMillis()
+            if (now - streamSwitchLoggedAt > 60_000L) {
+                streamSwitchLoggedAt = now
+                Trace.event(context, "voice: " + chosen + " volume 0, speaking on " + other)
+            }
+            return other
+        }
+        return chosen
+    }
+
     private fun attributes(stream: String): android.media.AudioAttributes =
         android.media.AudioAttributes.Builder()
             .setUsage(
@@ -694,7 +726,7 @@ object Speak {
 
     /** Puts the chosen stream on the live engine, if there is one. */
     fun applyAudio(context: Context) {
-        runCatching { tts?.setAudioAttributes(attributes(stream(context))) }
+        runCatching { tts?.setAudioAttributes(attributes(activeStream(context))) }
     }
 
     fun setEngine(context: Context, packageName: String?) {
@@ -955,7 +987,7 @@ object Speak {
                     runCatching { instance.language = Locale("ar") }
                 }
                 runCatching { instance.setSpeechRate(rate(context)) }
-                runCatching { instance.setAudioAttributes(attributes(stream(context))) }
+                runCatching { instance.setAudioAttributes(attributes(activeStream(context))) }
                 runCatching {
                     instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
@@ -1074,7 +1106,7 @@ object Speak {
                 tts?.language = Locale("ar")
                 languageSet = true
                 tts?.setSpeechRate(rate(context))
-                tts?.setAudioAttributes(attributes(stream(context)))
+                tts?.setAudioAttributes(attributes(activeStream(context)))
             }
         }
     }
@@ -1100,7 +1132,7 @@ object Speak {
         runCatching {
             if (tts == null) start(context)
             runCatching { tts?.setSpeechRate(rate(context)) }
-            runCatching { tts?.setAudioAttributes(attributes(stream(context))) }
+            runCatching { tts?.setAudioAttributes(attributes(activeStream(context))) }
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nawal-" + System.currentTimeMillis())
         }
     }
