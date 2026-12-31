@@ -98,36 +98,70 @@ object OnnxOcr {
                 Trace.event(context, "ocr: read threw " + failure.javaClass.simpleName)
                 return null
             }
-        if (upright.length >= ENOUGH) return upright
-        // A page held sideways or upside down reads as nothing, and he has no way to tell the app
-        // it is the wrong way up. The normal orientation is always tried first, so a page that is
-        // already right never pays for this.
+        val uprightScore = arabicShare(upright)
+        if (upright.length >= 4 && uprightScore >= GOOD_ARABIC) {
+            Trace.event(
+                context,
+                "ocr: nano chars=" + upright.length + " rotation=0 arabic=" +
+                    fmt(uprightScore) + " ms=" + (System.currentTimeMillis() - started),
+            )
+            return upright
+        }
+        // Length is the wrong test: an upside-down page came back with 49 characters of noise and
+        // never triggered a turn. What separates a real read from noise is how much of it is Arabic
+        // letters, so that is what is scored. Upside down is tried first because a page handed over
+        // that way is the common case; 90 and 270 follow.
         var best = upright
+        var bestScore = uprightScore
         var bestDeg = 0
-        for (degrees in intArrayOf(90, 180, 270)) {
+        for (degrees in intArrayOf(180, 90, 270)) {
             val turned = rotate(gray, width, height, degrees)
             val text = runCatching {
                 readOne(context, turned.pixels, turned.width, turned.height)
             }.getOrNull() ?: continue
-            if (text.length > best.length) {
+            val score = arabicShare(text)
+            // The best Arabic wins; a longer noise read never beats a shorter real one.
+            if (score > bestScore) {
                 best = text
+                bestScore = score
                 bestDeg = degrees
             }
-            if (best.length >= ENOUGH) break
+            if (bestScore >= GOOD_ARABIC) break
         }
         if (bestDeg != 0) {
-            Trace.event(context, "ocr: rotation=" + bestDeg + " chars=" + best.length + " upright=" + upright.length)
+            Trace.event(
+                context,
+                "ocr: rotation=" + bestDeg + " chars=" + best.length + " arabic=" + fmt(bestScore) +
+                    " upright=" + fmt(uprightScore) + " chars=" + upright.length,
+            )
         }
         Trace.event(
             context,
-            "ocr: nano chars=" + best.length + " rotation=" + bestDeg +
+            "ocr: nano chars=" + best.length + " rotation=" + bestDeg + " arabic=" + fmt(bestScore) +
                 " ms=" + (System.currentTimeMillis() - started),
         )
         return best
     }
 
-    /** The shortest read that is not worth turning the page for. */
-    private const val ENOUGH = 12
+    /** What share of the letters are Arabic: the measure that tells a read from noise. */
+    fun arabicShare(text: String): Double {
+        var arabic = 0
+        var letters = 0
+        for (ch in text) {
+            if (!ch.isLetter()) continue
+            letters++
+            val code = ch.code
+            if (code in 0x0600..0x06FF || code in 0x0750..0x077F || code in 0xFB50..0xFDFF || code in 0xFE70..0xFEFF) {
+                arabic++
+            }
+        }
+        return if (letters == 0) 0.0 else arabic.toDouble() / letters
+    }
+
+    private fun fmt(value: Double): String = String.format(java.util.Locale.US, "%.2f", value)
+
+    /** The share of Arabic letters below which a read is treated as noise. */
+    private const val GOOD_ARABIC = 0.55
 
     private class Turned(val pixels: ByteArray, val width: Int, val height: Int)
 
