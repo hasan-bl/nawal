@@ -529,7 +529,9 @@ object Local {
      * still writing the rest. A caller that speaks nothing simply ignores it.
      */
     /** The two edges he can choose between, and the one the screen path keeps for itself. */
-    const val EDGE_SMALL = 640
+    // 512 lands on 384x512 for his camera, which is the frame 2.11.57 was already sending: his
+    // speed test has to compare against what he has today, not against a larger picture.
+    const val EDGE_SMALL = 512
     const val EDGE_FULL = 1280
     private const val SCREEN_EDGE = 1280
 

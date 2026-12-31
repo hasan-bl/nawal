@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
     private var status by mutableStateOf("جاهز")
     private var running by mutableStateOf(false)
     private var localOn by mutableStateOf(false)
-    private var imageEdge by mutableStateOf(640)
+    private var imageEdge by mutableStateOf(512)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
     /** A page is read at its own resolution: this is the largest edge the reader ever keeps. */
@@ -738,7 +738,7 @@ class MainActivity : ComponentActivity() {
                     imageEdge = next
                     Trace.event(context, "press: image-edge " + next)
                     val line = if (next == Local.EDGE_SMALL) {
-                        "دقة الصورة: 640، أسرع."
+                        "دقة الصورة: 512، أسرع."
                     } else {
                         "دقة الصورة: 1280، أدق وأبطأ."
                     }
@@ -747,7 +747,7 @@ class MainActivity : ComponentActivity() {
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
                     contentDescription = "دقة الصورة: " + imageEdge +
-                        ". الخيارات: 640 أسرع، أو 1280 أدق. اضغط للتبديل"
+                        ". الخيارات: 512 أسرع، أو 1280 أدق. اضغط للتبديل"
                     stateDescription = imageEdge.toString()
                 },
             ) {
