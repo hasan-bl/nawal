@@ -16,6 +16,9 @@ object Sight {
     /** The two words that separate the description from the words on the glass. */
     private const val TEXT_LABEL = "النص على الشاشة: "
 
+    /** And the same for a scene: the text is read by the OCR engine, never by the model. */
+    private const val CAMERA_TEXT_LABEL = "النص في الصورة: "
+
     /** What he hears when a camera frame cannot be described: never a sentence about a screen. */
     private const val CAMERA_FAILED = "ما قدرت أصف المشهد. ثبّت الهاتف أو أضف ضوءاً ثم أعد المحاولة."
 
@@ -33,6 +36,10 @@ object Sight {
         screen: Boolean = false,
         retry: Boolean = false,
         onAnswer: ((String, Boolean) -> Unit)? = null,
+        // The continuous loop says so, and decides whether this frame is steady enough to read:
+        // reading every frame would multiply the cycle and a moving frame gives blurred text.
+        continuous: Boolean = false,
+        allowText: Boolean = true,
     ): String {
         // Getting ready is not a failure, and it is not silence either: one short line, once, when
         // the model file is on the phone but the engine has not finished loading and warming.
@@ -204,8 +211,38 @@ object Sight {
                 Describe.once(context, "quota", "بوصف على الجهاز، حصة الإنترنت خلصت اليوم. ")
             else -> ""
         }
-        onAnswer?.invoke(readText ?: text, readText != null)
-        return why + both(text, readText, sparse)
+        // Text in the scene is read by the OCR engine, not by the model. The model cannot read at
+        // all - it called a legible shop sign "a sign in Arabic" - and the engine we built reads
+        // Arabic print far better. It runs after the description, on the same frame, and only
+        // speaks when the read is worth hearing.
+        if (!screen && allowText && Ocr.mode(context) != Ocr.MODEL) {
+            val readAt = System.currentTimeMillis()
+            val read = withContext(Dispatchers.IO) { Ocr.read(context, jpeg) }
+            Trace.event(
+                context,
+                "sight: camera text used=" + (read != null) + " chars=" + (read?.chars ?: 0) +
+                    " ms=" + (read?.ms ?: (System.currentTimeMillis() - readAt)) +
+                    " coverage=" + String.format(java.util.Locale.US, "%.2f", read?.coverage ?: 0.0) +
+                    " confidence=" + (read?.confidence ?: 0) + " mode=" + Ocr.mode(context) +
+                    " continuous=" + continuous + " allowText=" + allowText,
+            )
+            if (read != null && read.chars >= Ocr.MIN_CHARS) {
+                readText = read.text
+                sparse = read.coverage < Ocr.SPARSE
+            }
+        }
+        // The caller that speaks as it goes gets the description, not the text: the text is read
+        // after it, and a streamed sentence cannot be followed by a rewrite.
+        onAnswer?.invoke(if (screen) (readText ?: text) else text, screen && readText != null)
+        // Which half came from which engine, in numbers: the sentence from the model, the words
+        // from the OCR. A line that merges them cannot answer "who said this" later.
+        Trace.event(
+            context,
+            "sight: parts model_chars=" + text.length + " ocr_chars=" + (readText?.length ?: 0) +
+                " text_source=" + (if (readText != null) "ocr" else "none") +
+                " sent=" + (if (screen) "screen" else "camera") + " continuous=" + continuous,
+        )
+        return why + both(text, readText, sparse, if (screen) TEXT_LABEL else CAMERA_TEXT_LABEL)
     }
 
     /**
@@ -215,14 +252,14 @@ object Sight {
      * a screen whose description failed still has its text spoken - but when both exist he gets
      * both, which is what he asked for: what is on the screen, and the words on it.
      */
-    internal fun both(description: String?, read: String?, sparse: Boolean): String {
+    internal fun both(description: String?, read: String?, sparse: Boolean, label: String = TEXT_LABEL): String {
         val text = read?.trim().orEmpty()
         val note = if (sparse) " وفي الشاشة عناصر بلا نص." else ""
         val said = description?.trim().orEmpty()
         return when {
             said.isEmpty() -> text + note
             text.isEmpty() -> said
-            else -> said + "\n" + TEXT_LABEL + text + note
+            else -> said + "\n" + label + text + note
         }
     }
 

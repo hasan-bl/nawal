@@ -1585,21 +1585,6 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = {
-                    val next = when (Photo.edge(context)) {
-                        512 -> 256
-                        256 -> 196
-                        else -> 512
-                    }
-                    Photo.setEdge(context, next.toString())
-                    Trace.event(context, "press: edge " + next)
-                    val line = "دقة الصورة: " + next + " بكسل، " + Photo.edgeLabel(next) + "."
-                    status = line
-                    Speak.ui(context, line)
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { contentDescription = "دقة الصورة " + Photo.edge(context) + " بكسل. الخيارات: 512، 256، 196." },
-            ) { Text("دقة الصورة: " + Photo.edge(context) + " بكسل", fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { }) }
-            Button(
-                onClick = {
                     val next = !GuideAuto.on(context)
                     GuideAuto.set(context, next)
                     Trace.event(context, "press: guide-auto " + next)

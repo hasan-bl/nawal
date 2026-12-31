@@ -7,6 +7,7 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.SamplerConfig
 import java.io.File
 import java.security.MessageDigest
 
@@ -180,9 +181,9 @@ object Local {
     // His decision, 31 Dec: the short description is the default, because a small model invents
     // more the longer it talks, and the invention is what he complains about. Short is the most
     // important thing first, one or two sentences, no filler, nothing it cannot see.
-    const val PROMPT_SHORT = "بالعربية فقط. أهمّ شيء أولاً، في جملة أو جملتين، بلا حشو. " +
-        "صف الظاهر فقط، بلا تخمين، ولا تذكر شخصاً بلا وجه ظاهر. " +
-        "إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
+    const val PROMPT_SHORT = "بالعربية فقط. أهمّ شيء أولاً، في جملة أو جملتين قصيرتين، بلا حشو. " +
+        "اذكر فقط ما تراه واضحاً أمامك. لا تسمِّ شيئاً لا تراه بوضوح، ولا تخمّن، " +
+        "ولا تذكر شخصاً بلا وجه ظاهر. إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
 
     /**
      * The same frame, asked about instead of described: his search.
@@ -191,8 +192,11 @@ object Local {
      * answer he asked for when he said the search should be a question about the scene.
      */
     const val PROMPT_QUESTION = "\u0623\u0646\u062a \u062a\u0635\u0641 \u0635\u0648\u0631\u0629 \u0644\u0631\u062c\u0644 \u0623\u0639\u0645\u0649. \u0633\u0624\u0627\u0644\u0647: "
-    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف ما في الصورة في جملتين، واذكر الجهة. " +
-        "لا تخمّن، ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
+    // Detailed is capped on purpose: a small model invents more the longer it talks, so this asks
+    // for two short sentences and nothing else.
+    const val PROMPT_DETAILED = "أجب بالعربية فقط. جملتان قصيرتان كحد أقصى، أهمّ شيء أولاً، بلا حشو. " +
+        "اذكر فقط ما تراه واضحاً: الشيء وأين هو. لا تسمِّ شيئاً لا تراه بوضوح، " +
+        "ولا تخمّن أشخاصاً أو ألواناً أو تفاصيل. إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
     fun detailed(context: android.content.Context): Boolean =
@@ -203,7 +207,15 @@ object Local {
         context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
             .edit().putString("length", if (value) "detailed" else "short").apply()
     private const val MAX_TOKENS_SHORT = 34
-    private const val MAX_TOKENS_DETAILED = 96
+    // Two short sentences, not a paragraph: this is the cap that keeps the invention out.
+    private const val MAX_TOKENS_DETAILED = 56
+
+    /**
+     * Low on purpose. A 450M model at a warm temperature wanders into detail it cannot see; at a
+     * low one it stays with what is in the frame. It is logged with every frame so a change is
+     * visible in his log, not just in the code.
+     */
+    const val TEMPERATURE = 0.2
 
     /** A screen is read, not glimpsed: every element, every number, in the order they appear. */
     private const val MAX_TOKENS_SCREEN = 200
@@ -544,25 +556,12 @@ object Local {
         return runCatching {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
-            val longest = maxOf(bounds.outWidth, bounds.outHeight)
-            if (longest <= 0 || longest <= maxEdge) return jpeg
-            var sample = 1
-            // Decode no larger than twice the target, then scale once: a 4000-pixel frame decoded
-            // whole is 64 MB of bitmap, and this phone has to keep the model in memory too.
-            while (longest / (sample * 2) >= maxEdge) sample *= 2
+            val plan = Shrink.plan(bounds.outWidth, bounds.outHeight, maxEdge)
+            if (!plan.scaled) return jpeg
             val decoded = android.graphics.BitmapFactory.decodeByteArray(
-                jpeg, 0, jpeg.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+                jpeg, 0, jpeg.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = plan.sample },
             ) ?: return jpeg
-            // The ratio is taken from the bitmap that was actually decoded, not from the original
-            // header: with a sample factor the decoded frame is already smaller, and scaling it by
-            // the original ratio would shrink it twice.
-            val factor = maxEdge.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1)
-            val scaled = android.graphics.Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * factor).toInt().coerceIn(1, maxEdge),
-                (decoded.height * factor).toInt().coerceIn(1, maxEdge),
-                true,
-            )
+            val scaled = android.graphics.Bitmap.createScaledBitmap(decoded, plan.width, plan.height, true)
             val out = java.io.ByteArrayOutputStream()
             scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
             if (scaled !== decoded) scaled.recycle()
@@ -721,18 +720,30 @@ object Local {
             else -> MAX_TOKENS_SHORT
         }
         val model = current(context)
-        val prompt = when {
-            question.isNotBlank() -> PROMPT_QUESTION + question +
+        // One decision, two outputs: the words the model gets and the name the log prints. They
+        // come from the same branch, so a line can never say "short" while the model was asked for
+        // a long description.
+        val promptName = when {
+            question.isNotBlank() -> "question"
+            retry && screen -> "screen-retry"
+            retry -> "retry"
+            screen -> "screen"
+            detailed -> "detailed"
+            else -> "short"
+        }
+        val prompt = when (promptName) {
+            "question" -> PROMPT_QUESTION + question +
                 "\n\u0623\u062c\u0628 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0642\u0635\u064a\u0631\u0629. \u0625\u0646 \u0643\u0627\u0646 \u0627\u0644\u0634\u064a\u0621 \u0641\u064a \u0627\u0644\u0635\u0648\u0631\u0629 \u0642\u0644 \u0623\u064a\u0646 \u0647\u0648 \u0648\u0645\u0627 \u062d\u0648\u0644\u0647\u060c \u0648\u0625\u0646 \u0644\u0645 \u064a\u0643\u0646 \u0641\u064a\u0647\u0627 \u0642\u0644 \u0628\u0623\u0646\u0643 \u0644\u0627 \u062a\u0631\u0627\u0647."
-            retry && screen -> PROMPT_SCREEN_RETRY
-            retry -> model.promptRetry
-            screen -> PROMPT_SCREEN
-            detailed -> PROMPT_DETAILED
+            "screen-retry" -> PROMPT_SCREEN_RETRY
+            "retry" -> model.promptRetry
+            "screen" -> PROMPT_SCREEN
+            "detailed" -> PROMPT_DETAILED
             else -> PROMPT_SHORT
         }
         // 1.1.70: rules in the system instruction, the request as the only user turn, text before
         // the image, no sampler. The token cap follows his choice of length.
         val config = ConversationConfig(
+            samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = TEMPERATURE, seed = 0),
             systemInstruction = Contents.of(
                 when {
                     screen -> SYSTEM_SCREEN
@@ -752,9 +763,15 @@ object Local {
             val tiles = ((opts.outWidth + 31) / 32) * ((opts.outHeight + 31) / 32)
             Trace.event(
                 context,
-                "local: image " + opts.outWidth + "x" + opts.outHeight + " bytes=" + jpeg.size +
-                    " edge=" + (if (screen) SCREEN_EDGE else edge(context)) +
-                    " length=" + (if (detailed) "detailed" else "short") +
+                // Every number here is measured on the bytes the model is about to get, except
+                // the token count, which is marked as an estimate because the engine exposes none.
+                "local: image " + opts.outWidth + "x" + opts.outHeight +
+                    " actual=" + maxOf(opts.outWidth, opts.outHeight) +
+                    " requested=" + (if (screen) SCREEN_EDGE else edge(context)) +
+                    " bytes=" + jpeg.size +
+                    " prompt=" + promptName +
+                    " temp=" + String.format(java.util.Locale.US, "%.2f", TEMPERATURE) +
+                    " prefs.length=" + (if (detailed) "detailed" else "short") +
                     " tokens=expected(" + tiles + ")",
             )
         }

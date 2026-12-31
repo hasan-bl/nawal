@@ -41,10 +41,11 @@ object ScreenDesc {
                     cloudFirst = !repeating,
                     detailed = true,
                     screen = true,
-                ) { text, ocr ->
-                    answer = text
-                    fromOcr = ocr
-                }
+                    onAnswer = { text, ocr ->
+                        answer = text
+                        fromOcr = ocr
+                    },
+                )
             }
                 .getOrElse { failure ->
                     Trace.event(context, "screen: describe failed " + failure.javaClass.simpleName)

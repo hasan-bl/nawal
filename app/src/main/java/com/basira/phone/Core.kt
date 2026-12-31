@@ -483,15 +483,12 @@ object Photo {
         }
     }
 
-    fun edge(context: Context): Int {
-        val value = context.getSharedPreferences("nawal", Context.MODE_PRIVATE).getString("edge", "768")
-        return when (value) {
-            "768" -> 768
-            "512" -> 512
-            "256" -> 256
-            else -> 196
-        }
-    }
+    /**
+     * The edge the camera frame is reduced to, which is now the one setting he has: 640 or 1280.
+     * The old 768/512/256/196 ladder is gone, because two resolution controls were two truths and
+     * the picture followed the one the log did not print.
+     */
+    fun edge(context: Context): Int = Local.edge(context)
 
     /** What each size is for, in the words the settings screen says out loud. */
     fun edgeLabel(edge: Int): String = when (edge) {
@@ -532,32 +529,24 @@ object Photo {
         return runCatching {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
-            // The largest decode that is still at or above the edge asked for, then one exact
-            // scale down. Halving until the decode fell *under* the edge is what left a 12 MP
-            // frame at 382x510 however large the edge was: the ladder jumps from 1020 to 510, so
-            // asking for 512 and asking for 768 gave the same picture.
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdge) sample *= 2
-            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            // One arithmetic, shared with the model path and checked on the desktop: the sample
+            // factor and the exact output size come from Shrink.plan, never from a guess here.
+            val plan = Shrink.plan(bounds.outWidth, bounds.outHeight, maxEdge)
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = plan.sample }
             val decoded = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
                 ?: return jpeg
-            val long = maxOf(decoded.width, decoded.height)
-            val scaled = if (long > maxEdge) {
-                val ratio = maxEdge.toFloat() / long
-                android.graphics.Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * ratio).toInt().coerceAtLeast(1),
-                    (decoded.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                )
-            } else decoded
+            val scaled = if (decoded.width == plan.width && decoded.height == plan.height) {
+                decoded
+            } else {
+                android.graphics.Bitmap.createScaledBitmap(decoded, plan.width, plan.height, true)
+            }
             // Before and after, measured: the size the camera gave and the size the model gets.
             if (trace != null) {
                 Trace.event(
                     trace,
                     "photo: raw=" + bounds.outWidth + "x" + bounds.outHeight + " edge=" + maxEdge +
                         " decoded=" + decoded.width + "x" + decoded.height +
-                        " out=" + scaled.width + "x" + scaled.height + " sample=" + sample,
+                        " out=" + scaled.width + "x" + scaled.height + " sample=" + plan.sample,
                 )
             }
             val out = java.io.ByteArrayOutputStream()

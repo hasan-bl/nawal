@@ -56,6 +56,12 @@ class CameraLoopService : Service(), LifecycleOwner {
     private var lastDarkAt = 0L
     private var lastShortAt = 0L
     private var lastNoFrameAt = 0L
+
+    /** The previous frame's detail, so a steady picture can be told from a moving one. */
+    private var lastDetail: Int? = null
+
+    /** When the text was last read in continuous mode. */
+    private var lastTextReadAt = 0L
     private var noFrameTicks = 0
     /** When this session started, so the end of it can say how long it ran. */
     private var sessionStartedAt = 0L
@@ -411,7 +417,15 @@ class CameraLoopService : Service(), LifecycleOwner {
             }
             return
         }
-        var line = runCatching { Sight.describe(this, bytes) }.getOrNull().orEmpty()
+        // Text in a moving picture is read only when the frame is steady and not on every cycle:
+        // a blurred read would be spoken as if it were what the sign says.
+        val steady = lastDetail != null && kotlin.math.abs(detail - lastDetail!!) <= 2
+        val readNow = steady && (System.currentTimeMillis() - lastTextReadAt > TEXT_READ_EVERY_MS)
+        if (readNow) lastTextReadAt = System.currentTimeMillis()
+        lastDetail = detail
+        var line = runCatching {
+            Sight.describe(this, bytes, continuous = true, allowText = readNow)
+        }.getOrNull().orEmpty()
         Trace.event(
             this,
             "loop service: shot=" + shots + " source=" + source +
@@ -500,7 +514,10 @@ class CameraLoopService : Service(), LifecycleOwner {
         private const val SHORT_LINE = 15
 
         /** How often the dark-frame line may be said: once a minute at most. */
-        private const val DARK_LINE_MS = 60_000L
+        /** Continuous mode reads the text at most this often, and only on a steady frame. */
+    private const val TEXT_READ_EVERY_MS = 8_000L
+
+    private const val DARK_LINE_MS = 60_000L
         private const val NO_FRAME_LINE_MS = 60_000L
         private const val CONTRADICTION_MS = 8_000L
 
