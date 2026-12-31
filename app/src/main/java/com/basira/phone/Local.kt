@@ -195,11 +195,8 @@ object Local {
     const val PROMPT_QUESTION = "\u0623\u0646\u062a \u062a\u0635\u0641 \u0635\u0648\u0631\u0629 \u0644\u0631\u062c\u0644 \u0623\u0639\u0645\u0649. \u0633\u0624\u0627\u0644\u0647: "
     // Detailed is capped on purpose: a small model invents more the longer it talks, so this asks
     // for two short sentences and nothing else.
-    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث قصيرة: ما أمامك، " +
-        "والأشخاص والأشياء الرئيسية، والمكان. اذكر فقط ما تراه واضحاً أمامك، ولا تخمّن، " +
-        "ولا تسمِّ ما لا تراه بوضوح: لا نوع حيوان، ولا نوع الثياب، ولا شيئاً في يد أحد، " +
-        "ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين. لا تبدأ بـ«الشيء هو». " +
-        "إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
+    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث: " +
+        "ما أمامك، والأشخاص والأشياء، والمكان."
 
     /** The second question, when the first answer was a refusal or our own instruction echoed. */
     const val PROMPT_RETRY_FULL = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث: ما أمامك، " +
