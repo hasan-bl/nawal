@@ -599,9 +599,19 @@ object Local {
             // the prefill pass, the decoder. Taken from the messages we already receive, so the
             // measurement costs nothing and the description does not slow down by a millisecond.
             var engineStats: com.google.ai.edge.litertlm.ExecutorStats? = null
+            // Three points around one call. t0 is the moment the image is handed over, t1 is the
+            // first step (the engine exposes no encoder boundary, so this is the boundary and the
+            // log says so), t2 is the first token and t3 the end.
+            val t0 = System.currentTimeMillis()
+            var t1 = -1L
+            var t2 = -1L
             conversation.sendMessageStream(contents).collect { message ->
                 runCatching { message.executorStats }.getOrNull()?.let { engineStats = it }
-                if (firstMs < 0) firstMs = System.currentTimeMillis() - startedAt
+                if (t1 < 0) t1 = System.currentTimeMillis()
+                if (firstMs < 0) {
+                    firstMs = System.currentTimeMillis() - startedAt
+                    t2 = System.currentTimeMillis()
+                }
                 chunks++
                 builder.append(
                     message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text },
@@ -627,6 +637,21 @@ object Local {
                 runCatching { onSentence(rest, true) }
             }
             if (firstPieceMs >= 0) Trace.mark(context, "model: first piece at=" + firstPieceMs + "ms")
+            val t3 = System.currentTimeMillis()
+            if (t2 < 0) t2 = t3
+            // Where the time went, in one line, with the one honest caveat: the engine does not say
+            // when the encoder finished, so encode is measured to the first step and is a boundary,
+            // not the encoder's own figure. The stats below name the modules it does report.
+            Trace.event(
+                context,
+                "model: split encode=" + (t1 - t0) + "ms(boundary) prefill=unknown decode=" +
+                    (t3 - t2) + "ms total=" + (t3 - t0) + "ms first=" + firstMs + "ms" +
+                    " steps=" + chunks +
+                    // The pairing this run used, stated rather than assumed: the suspicion is that
+                    // the encoder runs on the CPU while the text model runs on the GPU, and that the
+                    // encoder is most of the wait.
+                    " text=" + backendUsed + " vision=" + (if (current(context).visionOnCpu) "cpu" else backendUsed),
+            )
             // One line per frame, saying where the time went. The keys are the engine's own, so the
             // first device log names them and the next build can read the one that matters.
             engineStats?.let { Trace.event(context, "local: stats " + describeStats(it)) }
