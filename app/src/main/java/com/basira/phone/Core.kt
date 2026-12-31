@@ -1409,7 +1409,18 @@ object Net {
                         " ms=" + (System.currentTimeMillis() - startedAt),
                 )
                 if (response.code in 200..299) {
-                    runCatching { JSONObject(text).optString("text") }.getOrDefault(text)
+                    val parsed = runCatching { JSONObject(text) }.getOrNull()
+                    val answer = parsed?.optString("text").orEmpty().ifEmpty { if (parsed == null) text else "" }
+                    val finish = parsed?.optString("finishReason").orEmpty()
+                        .ifEmpty { parsed?.optString("finish").orEmpty() }
+                    // Every cloud call says what came back, not only that it came: an empty body with
+                    // no reason is what left thirteen frames silent and nothing to go on.
+                    Trace.mark(
+                        context,
+                        "worker: answer chars=" + answer.length + " finish=" +
+                            (finish.ifEmpty { "-" }) + " body=" + text.length,
+                    )
+                    answer
                 } else ""
             }
         }.getOrDefault("")

@@ -3462,6 +3462,29 @@ class MainActivity : ComponentActivity() {
         if (text.isBlank() && !device && !cloudTried) {
             Trace.mark(this, "describe: worker path")
             text = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
+            if (text.isBlank()) {
+                // An empty body is not an answer, it is a failure wearing the shape of one: one
+                // more ask, then the phone's own model, and he hears that it fell back.
+                Trace.event(this, "cloud: empty answer, asking once more")
+                text = withContext(Dispatchers.IO) { Net.describe(this@MainActivity, bytes) }
+            }
+            if (text.isBlank()) {
+                Trace.event(this, "cloud: empty twice, falling back to the device model")
+                val local = runCatching {
+                    withContext(Dispatchers.IO) { Local.describe(this@MainActivity, bytes) }
+                }.getOrDefault("")
+                if (local.isNotBlank()) {
+                    val cleaned = Arabic.cleanEnglish(Arabic.stripNoise(local))
+                    val arabic = runCatching {
+                        withContext(Dispatchers.IO) { Translation.translate(this@MainActivity, cleaned) }
+                    }.getOrNull()
+                    if (!arabic.isNullOrBlank()) {
+                        text = Arabic.arabize(arabic)
+                        pendingNotice = "السحابة ما جاوبت، فرجعت للنموذج على الجهاز."
+                        Trace.event(this, "cloud: fell back to the device, chars=" + text.length)
+                    }
+                }
+            }
             frameArabic = Arabic.cleanArabic(text)
         }
         // The Arabic side gets the same treatment: meta-prefixes off, then judged on what remains.
