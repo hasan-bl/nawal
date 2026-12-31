@@ -6,6 +6,8 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import java.io.File
 import java.nio.FloatBuffer
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -45,6 +47,10 @@ object OnnxOcr {
     private const val MIN_H_RATIO = 0.5f
     private const val REACH = 0.75f
     private const val GROW_LIMIT = 64
+
+    /** The core height the detector was trained on, and how far off is worth a second pass. */
+    private const val NORM_H = 7.0
+    private const val NORM_TOL = 2.0
 
     private val lock = Any()
     private var env: OrtEnvironment? = null
@@ -122,8 +128,11 @@ object OnnxOcr {
                 readOne(context, turned.pixels, turned.width, turned.height)
             }.getOrNull() ?: continue
             val score = wordScore(context, text)
-            // The best words win; a longer noise read never beats a shorter real one.
-            if (score > bestScore) {
+            // The best words win, but a turned page that returns two letters is not a better read
+            // than a page of real text with a few unknown names in it. A candidate has to be a
+            // substantial share of what was already read.
+            val substantial = text.length >= max(10, upright.length / 3)
+            if (score > bestScore && substantial) {
                 best = text
                 bestScore = score
                 bestDeg = degrees
@@ -137,6 +146,16 @@ object OnnxOcr {
                     " arabic=" + fmt(arabicShare(best)) + " upright_words=" + fmt(uprightScore) +
                     " upright_chars=" + upright.length,
             )
+        }
+        // Two letters are not a read. He was shown «صِ» and «تَصِ» as if they were text; a short
+        // answer with no real words in it is a failed read, and saying so is kinder than printing
+        // noise at him.
+        if (best.trim().length < MIN_READ && bestScore < MIN_WORDS) {
+            Trace.event(
+                context,
+                "ocr: read rejected too short chars=" + best.trim().length + " words=" + fmt(bestScore),
+            )
+            return ""
         }
         Trace.event(
             context,
@@ -193,6 +212,126 @@ object OnnxOcr {
         return words.count { it in known }.toDouble() / words.size
     }
 
+    /** How many bands of ink the frame has, by its horizontal profile: a page has many, a sign one. */
+    private fun textBands(gray: ByteArray, width: Int, height: Int): Int {
+        if (width <= 0 || height <= 0) return 0
+        val inked = BooleanArray(height)
+        for (y in 0 until height) {
+            var count = 0
+            val row = y * width
+            var x = 0
+            while (x < width) {
+                if ((gray[row + x].toInt() and 0xFF) < 160) count++
+                x += 2
+            }
+            inked[y] = count > width / 200
+        }
+        val bands = ArrayList<IntArray>()
+        var y = 0
+        while (y < height) {
+            if (inked[y]) {
+                var z = y
+                while (z < height && inked[z]) z++
+                bands.add(intArrayOf(y, z))
+                y = z
+            } else {
+                y++
+            }
+        }
+        if (bands.isEmpty()) return 0
+        val tallest = bands.maxOf { it[1] - it[0] }
+        val merged = ArrayList<IntArray>()
+        for (band in bands) {
+            val last = merged.lastOrNull()
+            if (last != null && band[0] - last[1] < 0.25 * tallest) {
+                last[1] = band[1]
+            } else {
+                merged.add(intArrayOf(band[0], band[1]))
+            }
+        }
+        val tallestMerged = merged.maxOf { it[1] - it[0] }
+        return merged.count { it[1] - it[0] >= 0.4 * tallestMerged }
+    }
+
+    /** What share of the frame is dark: paper is a few percent, a photograph of a shop is not. */
+    private fun inkShare(gray: ByteArray, width: Int, height: Int): Double {
+        if (gray.isEmpty()) return 0.0
+        var dark = 0
+        var count = 0
+        var index = 0
+        val step = max(1, gray.size / 400_000)
+        while (index < gray.size) {
+            if ((gray[index].toInt() and 0xFF) < 160) dark++
+            count++
+            index += step
+        }
+        return if (count == 0) 0.0 else dark.toDouble() / count
+    }
+
+    /** The ink bands of a sign, each one a line: the finder is for pages, this is for the rest. */
+    private fun bandBoxes(gray: ByteArray, width: Int, height: Int): List<Box> {
+        val inked = BooleanArray(height)
+        for (y in 0 until height) {
+            var count = 0
+            val row = y * width
+            var x = 0
+            while (x < width) {
+                if ((gray[row + x].toInt() and 0xFF) < 160) count++
+                x += 2
+            }
+            inked[y] = count > width / 200
+        }
+        val bands = ArrayList<IntArray>()
+        var y = 0
+        while (y < height) {
+            if (inked[y]) {
+                var z = y
+                while (z < height && inked[z]) z++
+                bands.add(intArrayOf(y, z))
+                y = z
+            } else {
+                y++
+            }
+        }
+        val out = ArrayList<Box>()
+        for (band in bands) {
+            if (band[1] - band[0] < 8) continue
+            var left = width
+            var right = -1
+            for (row in band[0] until band[1]) {
+                for (x in 0 until width) {
+                    if ((gray[row * width + x].toInt() and 0xFF) < 160) {
+                        if (x < left) left = x
+                        if (x > right) right = x
+                    }
+                }
+            }
+            if (right < 0) continue
+            out.add(Box(max(0, left - 4), max(0, band[0] - 4), min(width, right + 5), min(height, band[1] + 4)))
+        }
+        return out
+    }
+
+    /** Rows from the first inked one to the last: a cropped line fills most of its height. */
+    private fun inkSpan(gray: ByteArray, width: Int, height: Int): Int {
+        var first = -1
+        var last = -1
+        for (y in 0 until height) {
+            var count = 0
+            val row = y * width
+            var x = 0
+            while (x < width) {
+                if ((gray[row + x].toInt() and 0xFF) < 160) count++
+                x += 2
+            }
+            if (count > width / 200) {
+                if (first < 0) first = y
+                last = y
+            }
+        }
+        return if (first < 0) 0 else last - first + 1
+    }
+
     /** A frame whose median is dark is light text on a dark ground. */
     private fun isDark(gray: ByteArray): Boolean {
         if (gray.isEmpty()) return false
@@ -238,6 +377,10 @@ object OnnxOcr {
 
     private fun fmt(value: Double): String = String.format(java.util.Locale.US, "%.2f", value)
 
+    /** Below this many characters, and this word score, a read is a failure rather than an answer. */
+    private const val MIN_READ = 8
+    private const val MIN_WORDS = 0.30
+
     /** The share of real words above which a read is accepted without turning the page. */
     private const val GOOD_WORDS = 0.50
 
@@ -281,11 +424,41 @@ object OnnxOcr {
         // trained on dark ink on paper, so a dark frame is inverted before anything else looks at it.
         // A screenshot was returning nothing at all for exactly this reason.
         val pixels = if (isDark(gray)) invert(gray) else gray
-        val boxes = runCatching { boxes(context, pixels, width, height) }
-            .getOrElse { failure ->
-                Trace.event(context, "ocr: detect failed " + failure.javaClass.simpleName)
-                return ""
-            }
+        // A sign, a label, a single line: the reference pipeline does not send these to the line
+        // finder at all. It reads the picture whole, because the finder was trained on pages and
+        // splits letters that are ten times a printed line into fragments.
+        val aspect = width.toFloat() / height
+        val bands = textBands(pixels, width, height)
+        val span = inkSpan(pixels, width, height)
+        val whole = bands <= 1 && (aspect >= 4f || (aspect >= 1f && span >= 0.5f * height))
+        // A sign or a label has a handful of lines at most, and the line finder was trained on
+        // pages: on letters ten times a printed line it returns fragments. When the frame is not a
+        // page, the ink bands themselves are the lines.
+        // The band reading assumes ink on paper. A photograph of a sign has a busy background that
+        // fills most of the frame with "ink", and one band then covers everything: those go to the
+        // detector, which knows about cores and text masks.
+        val inkFraction = inkShare(pixels, width, height)
+        // Landscape or square only: a page is taller than it is wide, and its bands merge into a
+        // handful when the leading is tight, which is how two book pages came back as two letters.
+        val byBands = bands in 1..4 && aspect >= 1f && !whole && inkFraction < 0.35
+        val boxes = if (byBands) {
+            val found = bandBoxes(pixels, width, height)
+            Trace.event(context, "ocr: bands as lines n=" + found.size + " bands=" + bands)
+            found
+        } else if (whole) {
+            Trace.event(
+                context,
+                "ocr: whole line aspect=" + fmt(aspect.toDouble()) + " bands=" + bands +
+                    " span=" + span,
+            )
+            listOf(Box(0, 0, width, height))
+        } else {
+            runCatching { boxes(context, pixels, width, height) }
+                .getOrElse { failure ->
+                    Trace.event(context, "ocr: detect failed " + failure.javaClass.simpleName)
+                    return ""
+                }
+        }
         if (boxes.isEmpty()) {
             Trace.event(context, "ocr: nothing found size=" + width + "x" + height + " ms=" + (System.currentTimeMillis() - started))
             return ""
@@ -337,13 +510,44 @@ object OnnxOcr {
             pixels = out
             h = padded
         }
-        val r = DET_H.toFloat() / h
+        var det = runDetector(pixels, w, h, DET_H) ?: return emptyList()
+        // Scale normalisation, straight from the reference pipeline: the detector was trained on
+        // lines of a certain size, and a sign whose letters are ten times that comes back as
+        // fragments. When the median core is far from what training saw, the detector runs again at
+        // a height that brings it back. A normal page is inside the tolerance and pays nothing.
+        val median = medianCoreHeight(det.core, det.oh, det.ow)
+        if (median > 0.5) {
+            val factor = NORM_H / median
+            if (abs(ln(factor)) > ln(NORM_TOL)) {
+                val next = (DET_H * factor).roundToInt().coerceIn(384, 2048)
+                if (next != DET_H) {
+                    val again = runDetector(pixels, w, h, next)
+                    if (again != null) {
+                        Trace.event(
+                            context,
+                            "ocr: scale normalised median=" + fmt(median) + " from=" + DET_H +
+                                " to=" + next,
+                        )
+                        det = again
+                    }
+                }
+            }
+        }
+        return grownBoxes(context, det.core, det.full, det.oh, det.ow, det.r, width, height)
+    }
+
+    private class Det(val core: FloatArray, val full: FloatArray, val oh: Int, val ow: Int, val r: Float)
+
+    /** One detector pass at a working height, its two masks and the scale back to the frame. */
+    private fun runDetector(pixels: ByteArray, w: Int, h: Int, inH: Int): Det? {
+        val session = det ?: return null
+        val r = inH.toFloat() / h
         val dw = max(16, (w * r).roundToInt())
-        val scaled = resizeGray(pixels, w, h, dw, DET_H)
-        val padH = DET_H
+        val scaled = resizeGray(pixels, w, h, dw, inH)
+        val padH = inH
         val padW = dw + ((-dw) % 16)
         val input = FloatArray(padW * padH)
-        java.util.Arrays.fill(input, 255f / 255f)
+        java.util.Arrays.fill(input, 1f)
         for (y in 0 until padH) {
             for (x in 0 until padW) {
                 val value = if (x < dw) (255 - (scaled[y * dw + x].toInt() and 0xFF)) else 255
@@ -355,26 +559,65 @@ object OnnxOcr {
         val result = session.run(mapOf("image" to tensor))
         tensor.close()
         val out = result[0] as OnnxTensor
-        val dims = out.info.shape // [1, 2, h/2, w/2]
+        val dims = out.info.shape
         val ch = dims[1].toInt()
         val oh = dims[2].toInt()
         val ow = dims[3].toInt()
-        val flat = out.floatBuffer
         val logits = FloatArray(ch * oh * ow)
-        flat.get(logits)
+        out.floatBuffer.get(logits)
         result.close()
-        if (ch < 2) {
-            Trace.event(context, "ocr: detector has " + ch + " channels, this build needs two")
-            return emptyList()
-        }
-        // sigmoid, one channel at a time
+        if (ch < 2) return null
         val core = FloatArray(oh * ow)
         val full = FloatArray(oh * ow)
         for (i in 0 until oh * ow) {
             core[i] = sigmoid(logits[i])
             full[i] = sigmoid(logits[oh * ow + i])
         }
-        return grownBoxes(context, core, full, oh, ow, r, width, height)
+        return Det(core, full, oh, ow, r)
+    }
+
+    /** The median height of the wide cores: the number the normalisation is measured against. */
+    private fun medianCoreHeight(core: FloatArray, oh: Int, ow: Int): Double {
+        val seen = BooleanArray(oh * ow)
+        val stack = IntArray(oh * ow)
+        val heights = ArrayList<Int>()
+        for (start in 0 until oh * ow) {
+            if (seen[start] || core[start] <= CORE_THR) continue
+            var sp = 0
+            stack[sp++] = start
+            seen[start] = true
+            var top = oh
+            var bottom = -1
+            var left = ow
+            var right = -1
+            while (sp > 0) {
+                val index = stack[--sp]
+                val x = index % ow
+                val y = index / ow
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+                if (x < left) left = x
+                if (x > right) right = x
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = x + dx
+                        val ny = y + dy
+                        if (nx < 0 || ny < 0 || nx >= ow || ny >= oh) continue
+                        val n = ny * ow + nx
+                        if (!seen[n] && core[n] > CORE_THR) {
+                            seen[n] = true
+                            stack[sp++] = n
+                        }
+                    }
+                }
+            }
+            val bw = right - left + 1
+            val bh = bottom - top + 1
+            if (bw > 4 * bh) heights.add(bh)
+        }
+        if (heights.isEmpty()) return 0.0
+        return heights.sorted()[heights.size / 2].toDouble()
     }
 
     private fun sigmoid(x: Float): Float = (1.0 / (1.0 + Math.exp(-x.toDouble()))).toFloat()
