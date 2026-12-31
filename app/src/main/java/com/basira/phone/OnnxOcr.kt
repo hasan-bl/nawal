@@ -360,13 +360,21 @@ object OnnxOcr {
             val chh = b - t
             val crop = ByteArray(cw * chh)
             for (y in 0 until chh) {
-                System.arraycopy(gray, (t + y) * width + l, crop, y * cw, cw)
+                val from = (t + y) * width + l
+                if (from < 0 || from + cw > gray.size) continue
+                System.arraycopy(gray, from, crop, y * cw, cw)
             }
             // The recogniser was trained on lines of one height, so every crop is brought to it.
             val w32 = max(8, (cw * REC_H.toFloat() / chh).roundToInt())
             val scaled = resizeGray(crop, cw, chh, w32, REC_H)
+            // Trimming returns a SHORTER image, and the batch below is built for a fixed height.
+            // Feeding the short one in read past its end on any page with real margins, which is
+            // why it crashed on text and not on empty frames. Trim, then bring it back to REC_H.
             val tight = trimRows(scaled, w32, REC_H)
-            crops.add(tight)
+            val tightH = if (w32 > 0) tight.size / w32 else REC_H
+            val line = if (tightH == REC_H || tightH < 1) tight
+            else resizeGray(tight, w32, tightH, w32, REC_H)
+            crops.add(line)
             cropW.add(w32)
             cropH.add(REC_H)
         }

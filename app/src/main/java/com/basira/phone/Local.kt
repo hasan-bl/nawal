@@ -29,12 +29,14 @@ object Local {
         val name = runCatching { stats.moduleName }.getOrDefault("?")
         out.append("[").append(name)
         val lat = runCatching { stats.latenciesInMicroseconds }.getOrDefault(emptyMap())
-        lat.entries.take(6).forEach { (key, micros) ->
+        // Every key the engine reports, raw: the names are its own, and guessing them is how the
+        // last line ended up with one number and no phases.
+        lat.entries.forEach { (key, micros) ->
             out.append(" ").append(key).append("=")
                 .append(String.format(java.util.Locale.US, "%.1fms", micros / 1000.0))
         }
         val metrics = runCatching { stats.metrics }.getOrDefault(emptyMap())
-        metrics.entries.take(4).forEach { (key, value) ->
+        metrics.entries.forEach { (key, value) ->
             out.append(" ").append(key).append("=")
                 .append(String.format(java.util.Locale.US, "%.2f", value))
         }
