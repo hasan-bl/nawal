@@ -2333,18 +2333,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LogScreen(context: android.content.Context) {
         var refresh by remember { mutableStateOf(0) }
+        // Which hour is open. The entries are shown, not spoken: he moves through them with his
+        // finger and Jieshuo reads the one he stops on. The app speaking the whole log was the
+        // wrong shape entirely.
+        var openHour by remember { mutableStateOf<String?>(null) }
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("السجل", color = Color.White, fontSize = 26.sp, modifier = Modifier.silent())
             Text(text = status, color = Color.White, fontSize = 16.sp, modifier = Modifier.silent())
             Text(text = Translation.state(context), color = Color.White, fontSize = 16.sp, modifier = Modifier.silent())
-            Button(
-                onClick = {
-                    Trace.event(context, "press: log-refresh")
-                    status = Trace.tail(context)
-                    status = "آخر الخطوات"
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) { Text("اقرأ آخر الخطوات", fontSize = 18.sp) }
             // His own record: what the app said to him, hour by hour, so a walk can be gone over
             // again. Every row is a control with its own name, so a reader can reach it.
             val hours = SpeechLog.hours(context)
@@ -2369,20 +2365,26 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Button(
                             onClick = {
-                                Trace.event(context, "press: speech-log read " + hour)
-                                val said = SpeechLog.read(context, hour)
-                                if (said.isEmpty()) {
-                                    Speak.ui(context, "ما في وصف محفوظ في هذه الساعة.")
-                                } else {
-                                    Speak.ui(context, "في هذه الساعة " + said.size + " وصفًا.")
-                                    said.forEach { Speak.sayNext(context, it) }
-                                }
+                                Trace.event(context, "press: speech-log open " + hour)
+                                openHour = if (openHour == hour) null else hour
+                                // One short line about the state of the screen, never the entries
+                                // themselves: those are read by his own reader, one at a time.
+                                Speak.ui(
+                                    context,
+                                    if (openHour == hour) "ساعة " + hour + "، " + count + " وصفًا"
+                                    else "أغلقت ساعة " + hour,
+                                )
                             },
-                            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics {
+                                contentDescription = "ساعة " + hour + "، " + count + " وصفًا" +
+                                    (if (openHour == hour) "، مفتوحة" else "")
+                                stateDescription = if (openHour == hour) "مفتوحة" else "مغلقة"
+                            },
                         ) {
                             Text(
                                 hour + " — " + count + " وصفًا",
                                 fontSize = 16.sp,
+                                modifier = Modifier.clearAndSetSemantics { },
                             )
                         }
                         Button(
@@ -2393,8 +2395,35 @@ class MainActivity : ComponentActivity() {
                                 Speak.ui(context, "حُذفت ساعة " + hour)
                                 refresh++
                             },
-                            modifier = Modifier.heightIn(min = 56.dp),
-                        ) { Text("احذف", fontSize = 16.sp) }
+                            modifier = Modifier.heightIn(min = 56.dp).semantics {
+                                contentDescription = "احذف ساعة " + hour
+                            },
+                        ) { Text("احذف", fontSize = 16.sp, modifier = Modifier.clearAndSetSemantics { }) }
+                    }
+                    if (openHour == hour) {
+                        // One element per description, so his reader stops on each of them.
+                        val entries = SpeechLog.read(context, hour)
+                        if (entries.isEmpty()) {
+                            Text(
+                                "ما في وصف محفوظ في هذه الساعة.",
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "ما في وصف محفوظ في هذه الساعة."
+                                },
+                            )
+                        } else {
+                            entries.forEachIndexed { index, entry ->
+                                Text(
+                                    entry,
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp).semantics {
+                                        contentDescription = entry
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
