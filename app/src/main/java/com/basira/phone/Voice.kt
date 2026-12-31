@@ -75,6 +75,10 @@ object Voice {
     // Whether the engine said it was ready, not only whether the callback came: a failed init used
     // to release the wait anyway, and every line after it went to an engine that answers nothing.
     @Volatile private var engineOk = false
+    // Which engine in the list is being tried. Google's engine on his phone never initialised, and
+    // the app sat on it for two minutes in silence; the next installed engine spoke at once.
+    @Volatile private var engineIndex = 0
+    @Volatile private var engineName: String? = null
     @Volatile private var engineStatus = -1
     private var engineReady = CountDownLatch(1)
     private val done = java.util.concurrent.ConcurrentHashMap<String, CountDownLatch>()
@@ -137,11 +141,41 @@ object Voice {
         }
     }
 
+    /** Every engine the phone has, the chosen one first and the rest behind it. */
+    private fun candidates(context: Context): List<String> {
+        val installed = runCatching {
+            context.packageManager.queryIntentServices(
+                android.content.Intent("android.intent.action.TTS_SERVICE"),
+                0,
+            ).mapNotNull { it.serviceInfo?.packageName }
+        }.getOrDefault(emptyList())
+        val chosen = Speak.engine(context)
+        val out = LinkedHashSet<String>()
+        if (chosen != null) out.add(chosen)
+        out.addAll(installed)
+        return out.toList()
+    }
+
+    /** Moves to the next engine, and says which one it left and which one it took. */
+    private fun advanceEngine(context: Context): Boolean {
+        val list = candidates(context)
+        if (engineIndex + 1 >= list.size) return false
+        val from = list[engineIndex]
+        engineIndex++
+        val to = list[engineIndex]
+        Trace.event(context, "voice-own: engine switched from=" + from + " to=" + to)
+        reset()
+        return true
+    }
+
     private fun engine(context: Context): TextToSpeech? {
         engine?.let { return it }
         synchronized(this) {
             engine?.let { return it }
-            val chosen = Speak.engine(context)
+            val list = candidates(context)
+            if (engineIndex >= list.size) engineIndex = 0
+            val chosen: String? = list.getOrNull(engineIndex)
+            engineName = chosen
             val listener = TextToSpeech.OnInitListener { status ->
                 val instance = engine
                 engineStatus = status
@@ -237,10 +271,37 @@ object Voice {
                 file.delete()
                 // -1 is the engine refusing a request it is still busy with. One more ask after a
                 // breath, and only then the phone's own voice.
-                Trace.event(context, "voice-own: synthesize refused " + queued + " attempt=" + attempt)
+                Trace.event(
+                    context,
+                    "voice-own: synthesize refused " + queued + " attempt=" + attempt +
+                        " engine=" + (engineName ?: "default"),
+                )
                 if (attempt < 2) {
-                    Thread.sleep(150)
+                    // -1 is the engine saying it is not ready. It needs time, not a storm of
+                    // rebuilds: wait, then ask again.
+                    Thread.sleep(600L * attempt)
                     continue
+                }
+                if (advanceEngine(context)) {
+                    val next = engine(context)
+                    if (next != null && engineReady.await(ENGINE_READY_MS, TimeUnit.MILLISECONDS) && engineOk) {
+                        val retryId = "nawal-own-" + lines.incrementAndGet()
+                        val retryLatch = CountDownLatch(1)
+                        done[retryId] = retryLatch
+                        runCatching { next.setSpeechRate(Speak.rate(context)) }
+                        val asked = runCatching {
+                            next.synthesizeToFile(text, android.os.Bundle(), file, retryId)
+                        }.getOrDefault(TextToSpeech.ERROR)
+                        if (asked == TextToSpeech.SUCCESS &&
+                            retryLatch.await(budget, TimeUnit.MILLISECONDS) && file.isFile && file.length() >= 44
+                        ) {
+                            done.remove(retryId)
+                            ok = true
+                            break
+                        }
+                        done.remove(retryId)
+                        file.delete()
+                    }
                 }
                 fallback(context, text, "synthesize refused " + queued)
                 return
@@ -263,8 +324,12 @@ object Voice {
                 // and an engine that died (an update, a crash, a rebind) answers nothing until it is
                 // made again. Rebuild it once before dropping to the phone's own voice.
                 if (attempt == 1) {
+                    // A synthesis that never answers is a dead engine more often than a slow one.
+                    // Rebuild it, and if the next one also says nothing, move to another engine.
                     reset()
                     Trace.event(context, "voice-own: engine rebuilt after no answer")
+                } else {
+                    advanceEngine(context)
                 }
             }
         }

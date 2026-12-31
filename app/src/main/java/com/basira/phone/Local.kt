@@ -76,7 +76,10 @@ object Local {
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
             "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
             "visible; never guess; never name a person without a visible face. " +
-            "Start with the description itself: no preamble, no reasoning, nothing before it.",
+            "Start with the description itself: no preamble, no reasoning, nothing before it. " +
+            "Never begin with \u00ab\u062a\u064f\u0638\u0647\u0631 \u0627\u0644\u0635\u0648\u0631\u0629\u00bb or " +
+            "\u00ab\u0627\u0644\u0635\u0648\u0631\u0629 \u062a\u064f\u0638\u0647\u0631\u00bb or any similar " +
+            "framing: begin with the thing itself.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
             "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
@@ -101,7 +104,10 @@ object Local {
         system = "You describe what is in front of a blind person in one short sentence: what it is " +
             "and where it is. Plain everyday words. Answer in Arabic only. Describe only what is " +
             "visible; never guess; never name a person without a visible face. " +
-            "Start with the description itself: no preamble, no reasoning, nothing before it.",
+            "Start with the description itself: no preamble, no reasoning, nothing before it. " +
+            "Never begin with \u00ab\u062a\u064f\u0638\u0647\u0631 \u0627\u0644\u0635\u0648\u0631\u0629\u00bb or " +
+            "\u00ab\u0627\u0644\u0635\u0648\u0631\u0629 \u062a\u064f\u0638\u0647\u0631\u00bb or any similar " +
+            "framing: begin with the thing itself.",
         systemDetailed = "You describe what is in front of a blind person in two or three short " +
             "sentences: what it is, where it is, how far, and the details worth hearing. " +
             "Answer in Arabic only. Describe only what is visible; never guess; never name a " +
@@ -568,7 +574,9 @@ object Local {
                 val sofar = builder.toString()
                 val end = Arabic.sentenceEnd(sofar, emitted)
                 if (end > emitted) {
-                    val piece = sofar.substring(emitted, end).trim()
+                    val raw = sofar.substring(emitted, end).trim()
+                    // The opener goes before it is spoken and before it is logged, not after.
+                    val piece = if (emitted == 0) Arabic.stripOpener(raw) else raw
                     emitted = end
                     if (piece.isNotEmpty()) {
                         if (firstPieceMs < 0) firstPieceMs = System.currentTimeMillis() - startedAt
@@ -577,13 +585,14 @@ object Local {
                 }
             }
             val whole = builder.toString()
-            val rest = if (emitted < whole.length) whole.substring(emitted).trim() else ""
+            val rawRest = if (emitted < whole.length) whole.substring(emitted).trim() else ""
+            val rest = if (emitted == 0) Arabic.stripOpener(rawRest) else rawRest
             if (rest.isNotEmpty()) {
                 if (firstPieceMs < 0) firstPieceMs = System.currentTimeMillis() - startedAt
                 runCatching { onSentence(rest, true) }
             }
             if (firstPieceMs >= 0) Trace.mark(context, "model: first piece at=" + firstPieceMs + "ms")
-            val text = whole.trim()
+            val text = Arabic.stripOpener(whole.trim())
             val total = System.currentTimeMillis() - startedAt
             val perChunk = if (chunks > 0) total / chunks else 0L
             Trace.event(

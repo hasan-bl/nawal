@@ -95,7 +95,10 @@ object Translation {
         modelReady -> "المترجم: جاهز، ويعمل بلا إنترنت"
         broken -> "المترجم: غير متاح على هذا الهاتف"
         client(context) == null -> "المترجم: غير متاح"
-        else -> "المترجم: يحتاج تنزيلاً لمرة واحدة"
+        // Only the glasses search asks for English and translates it; descriptions never do. The
+        // line said «المترجم يحتاج تنزيلاً» as a standing error, which was untrue of the app he
+        // uses, so it now names the one thing that needs it.
+        else -> "بحث النظارة: يحتاج تنزيل المترجم مرة واحدة"
     }
 
     /** True the first time it is asked, so the download sentence is said once and not repeated. */

@@ -78,6 +78,53 @@ object Arabic {
         "a text model response to the image",
     )
 
+    /**
+     * The Arabic openers, in the order they are tried: the longest first, so «تُظهر الصورة» goes
+     * before «تُظهر». A plain ordered list, not a pattern, so it is readable and can never eat a
+     * real sentence: the opener is only cut when what is left is still a sentence of its own.
+     */
+    private val ARABIC_OPENERS = listOf(
+        "تُظهر هذه الصورة",
+        "تُظهر الصورة",
+        "الصورة تُظهر",
+        "هذه الصورة تُظهر",
+        "يُظهر هذه الصورة",
+        "في هذه الصورة نرى",
+        "في الصورة نرى",
+        "في هذه الصورة",
+        "في الصورة",
+        "نرى في هذه الصورة",
+        "نرى في الصورة",
+        "هذه الصورة",
+        "تُظهر",
+        "الصورة",
+    )
+
+    /** The shortest leftover that is still worth saying: below it the opener took the sentence. */
+    private const val SHORTEST_KEPT = 8
+
+    /**
+     * The sentence without the opener it began with.
+     *
+     * He hears one description after another, and eight of nine began «تُظهر الصورة»: words that
+     * describe the photograph instead of telling him what is in front of him. The prompt asks the
+     * model not to, and this is the net under the prompt.
+     */
+    fun stripOpener(text: String): String {
+        var working = text.trim()
+        for (opener in ARABIC_OPENERS) {
+            if (!working.startsWith(opener)) continue
+            val rest = working.substring(opener.length)
+                .trimStart(' ', '\u00a0', '\u060c', '\u061b', '\u061f', '\u002e', '\u003a', '\u2014', '-')
+                .trim()
+            if (rest.length < SHORTEST_KEPT) return working
+            working = rest
+            // One opener is enough: a second one would be a different sentence.
+            break
+        }
+        return working
+    }
+
     /** Words that mean the model is talking about the photograph instead of the scene. */
     private val PHOTO_WORDS = listOf(
         "photo", "photograph", "image", "picture", "camera", "resolution", "pixel", "megapixel",
