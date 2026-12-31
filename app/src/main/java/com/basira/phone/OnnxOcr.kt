@@ -98,12 +98,14 @@ object OnnxOcr {
                 Trace.event(context, "ocr: read threw " + failure.javaClass.simpleName)
                 return null
             }
-        val uprightScore = arabicShare(upright)
-        if (upright.length >= 4 && uprightScore >= GOOD_ARABIC) {
+        val uprightScore = wordScore(context, upright)
+        val uprightLetters = arabicShare(upright)
+        if (upright.length >= 4 && uprightScore >= GOOD_WORDS) {
             Trace.event(
                 context,
-                "ocr: nano chars=" + upright.length + " rotation=0 arabic=" +
-                    fmt(uprightScore) + " ms=" + (System.currentTimeMillis() - started),
+                "ocr: nano chars=" + upright.length + " rotation=0 words=" +
+                    fmt(uprightScore) + " arabic=" + fmt(uprightLetters) +
+                    " ms=" + (System.currentTimeMillis() - started),
             )
             return upright
         }
@@ -119,31 +121,107 @@ object OnnxOcr {
             val text = runCatching {
                 readOne(context, turned.pixels, turned.width, turned.height)
             }.getOrNull() ?: continue
-            val score = arabicShare(text)
-            // The best Arabic wins; a longer noise read never beats a shorter real one.
+            val score = wordScore(context, text)
+            // The best words win; a longer noise read never beats a shorter real one.
             if (score > bestScore) {
                 best = text
                 bestScore = score
                 bestDeg = degrees
             }
-            if (bestScore >= GOOD_ARABIC) break
+            if (bestScore >= GOOD_WORDS) break
         }
         if (bestDeg != 0) {
             Trace.event(
                 context,
-                "ocr: rotation=" + bestDeg + " chars=" + best.length + " arabic=" + fmt(bestScore) +
-                    " upright=" + fmt(uprightScore) + " chars=" + upright.length,
+                "ocr: rotation=" + bestDeg + " chars=" + best.length + " words=" + fmt(bestScore) +
+                    " arabic=" + fmt(arabicShare(best)) + " upright_words=" + fmt(uprightScore) +
+                    " upright_chars=" + upright.length,
             )
         }
         Trace.event(
             context,
-            "ocr: nano chars=" + best.length + " rotation=" + bestDeg + " arabic=" + fmt(bestScore) +
+            "ocr: nano chars=" + best.length + " rotation=" + bestDeg + " words=" + fmt(bestScore) +
                 " ms=" + (System.currentTimeMillis() - started),
         )
         return best
     }
 
-    /** What share of the letters are Arabic: the measure that tells a read from noise. */
+    private var commonWords: Set<String>? = null
+
+    /** The words the language actually uses, read once from the APK. */
+    private fun words(context: Context): Set<String> {
+        commonWords?.let { return it }
+        val loaded = runCatching {
+            context.assets.open(WORDS_ASSET).bufferedReader().useLines { lines ->
+                lines.map { normalizeWord(it) }.filter { it.isNotEmpty() }.toHashSet()
+            }
+        }.getOrDefault(emptySet())
+        commonWords = loaded
+        return loaded
+    }
+
+    /** Letters only, no marks, and the alef forms unified: «أ» and «ا» are the same word. */
+    private fun normalizeWord(word: String): String {
+        val out = StringBuilder()
+        for (ch in word) {
+            val code = ch.code
+            if (code in 0x064B..0x0652 || code == 0x0670 || code == 0x0640) continue
+            out.append(
+                when (ch) {
+                    '\u0623', '\u0625', '\u0622' -> '\u0627'
+                    '\u0649' -> '\u064A'
+                    else -> ch
+                },
+            )
+        }
+        return out.toString()
+    }
+
+    /**
+     * What share of the words are words.
+     *
+     * The Arabic-letter ratio was the wrong measure: an upside-down page came back as Arabic letters
+     * in no order and scored 0.81. Real text is made of words that exist, so the list decides.
+     */
+    fun wordScore(context: Context, text: String): Double {
+        val known = words(context)
+        if (known.isEmpty()) return 0.0
+        val words = text.split(' ', '\n', '\t', '.', '،', '؛', ':', '؟', '!')
+            .map { normalizeWord(it.trim()) }
+            .filter { it.length >= 2 }
+        if (words.isEmpty()) return 0.0
+        return words.count { it in known }.toDouble() / words.size
+    }
+
+    /** A frame whose median is dark is light text on a dark ground. */
+    private fun isDark(gray: ByteArray): Boolean {
+        if (gray.isEmpty()) return false
+        val histogram = IntArray(256)
+        var step = 1
+        if (gray.size > 200_000) step = gray.size / 200_000
+        var count = 0
+        var index = 0
+        while (index < gray.size) {
+            histogram[gray[index].toInt() and 0xFF]++
+            count++
+            index += step
+        }
+        var seen = 0
+        val half = count / 2
+        for (value in 0..255) {
+            seen += histogram[value]
+            if (seen >= half) return value < 128
+        }
+        return false
+    }
+
+    private fun invert(gray: ByteArray): ByteArray {
+        val out = ByteArray(gray.size)
+        for (i in gray.indices) out[i] = (255 - (gray[i].toInt() and 0xFF)).toByte()
+        return out
+    }
+
+    /** What share of the letters are Arabic: a secondary signal only. */
     fun arabicShare(text: String): Double {
         var arabic = 0
         var letters = 0
@@ -160,8 +238,11 @@ object OnnxOcr {
 
     private fun fmt(value: Double): String = String.format(java.util.Locale.US, "%.2f", value)
 
-    /** The share of Arabic letters below which a read is treated as noise. */
-    private const val GOOD_ARABIC = 0.55
+    /** The share of real words above which a read is accepted without turning the page. */
+    private const val GOOD_WORDS = 0.50
+
+    /** The word list inside the APK. */
+    private const val WORDS_ASSET = "ar_words.txt"
 
     private class Turned(val pixels: ByteArray, val width: Int, val height: Int)
 
@@ -196,7 +277,11 @@ object OnnxOcr {
     /** One orientation: the whole pipeline as it was before rotation existed. */
     private fun readOne(context: Context, gray: ByteArray, width: Int, height: Int): String {
         val started = System.currentTimeMillis()
-        val boxes = runCatching { boxes(context, gray, width, height) }
+        // Light text on a dark background is the same page upside down in brightness: the model was
+        // trained on dark ink on paper, so a dark frame is inverted before anything else looks at it.
+        // A screenshot was returning nothing at all for exactly this reason.
+        val pixels = if (isDark(gray)) invert(gray) else gray
+        val boxes = runCatching { boxes(context, pixels, width, height) }
             .getOrElse { failure ->
                 Trace.event(context, "ocr: detect failed " + failure.javaClass.simpleName)
                 return ""
@@ -205,7 +290,7 @@ object OnnxOcr {
             Trace.event(context, "ocr: nothing found size=" + width + "x" + height + " ms=" + (System.currentTimeMillis() - started))
             return ""
         }
-        val lines = runCatching { readLines(context, gray, width, height, boxes) }
+        val lines = runCatching { readLines(context, pixels, width, height, boxes) }
             .getOrElse { failure ->
                 Trace.event(
                     context,
