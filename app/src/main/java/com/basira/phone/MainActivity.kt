@@ -3049,16 +3049,7 @@ class MainActivity : ComponentActivity() {
         val edge = Photo.edge(this)
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.event(this, "glasses: frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
-        var text = answer(bytes)
-        // The model names people who are not there. The detector answers, and the app removes
-        // what cannot be true before he hears it.
-        val people = withContext(Dispatchers.IO) { People.count(this@MainActivity, bytes) }
-        val fixed = PeopleText.strip(text, if (people < 0) 1 else people)
-        Trace.event(
-            this@MainActivity,
-            "sight: people=" + people + " model_said_people=" + fixed.saidPeople + " stripped=" + fixed.stripped,
-        )
-        if (fixed.added) text = fixed.text
+        val text = answer(bytes)
         if (text.isBlank()) {
             Trace.event(this, "glasses: no description from the frame")
             status = "لم يصل وصف من صورة النظارة"
@@ -3448,8 +3439,8 @@ class MainActivity : ComponentActivity() {
                         status = "عذراً، لم أستطع ترجمة الوصف إلى العربية."
                         return ""
                     }
-                    text = Arabic.arabize(arabic)
-                    frameArabic = Arabic.cleanArabic(text)
+                    text = Arabic.cutTail(Arabic.cleanArabic(Arabic.arabize(arabic)))
+                    frameArabic = text
                     // This path — the one his «صف ما أمامي» button takes — never went through
                     // Sight, which is why 2.11.58 logged no `sight:` line at all and read no
                     // text. The words in the scene are read here, after the description.
@@ -3521,7 +3512,17 @@ class MainActivity : ComponentActivity() {
             spoken = status
             return ""
         }
-        return finalText
+        // The last thing before he hears it: what the frame really contains of people. The
+        // detector answers, the app removes what cannot be true, and the line is logged whether
+        // it strips anything or not — a gate with no trace cost us a whole build.
+        val people = withContext(Dispatchers.IO) { People.count(this@MainActivity, bytes) }
+        val fixed = PeopleText.strip(Arabic.cutTail(finalText), if (people < 0) 1 else people)
+        Trace.event(
+            this@MainActivity,
+            "sight: people=" + people + " model_said_people=" + fixed.saidPeople +
+                " stripped=" + fixed.stripped + " added=" + fixed.added,
+        )
+        return fixed.text
     }
 
     /**

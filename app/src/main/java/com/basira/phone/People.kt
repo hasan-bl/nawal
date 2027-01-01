@@ -41,14 +41,20 @@ object People {
                     )
                 }
             }
-            Interpreter(buffer).also { interpreter = it }
+            Interpreter(buffer).also {
+                interpreter = it
+                Trace.event(context, "people: loaded asset=" + ASSET + " edge=" + EDGE + " threshold=" + THRESHOLD)
+            }
         }.getOrNull()
         loaded
     }
 
     /** How many people the frame holds, or -1 when the detector could not run. */
     fun count(context: Context, jpeg: ByteArray): Int {
-        val engine = open(context) ?: return -1
+        val engine = open(context) ?: run {
+            Trace.event(context, "people: not loaded, the asset or the runtime is missing: " + ASSET)
+            return -1
+        }
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)

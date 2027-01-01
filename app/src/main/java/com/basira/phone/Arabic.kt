@@ -448,6 +448,35 @@ object Arabic {
     }
 
     /** The first complete sentence, for short descriptions of a multi-sentence answer. */
+    /**
+     * The last guard before a description is spoken: never end on a fragment of a word.
+     *
+     * His log: «… وخلفه، يوجد باب خ» — the generation stopped on the token budget inside a word,
+     * and every cleaner we had trusted a list of connectors instead of looking at the text. This
+     * cuts back to the last sentence end when one is close enough, otherwise drops the trailing
+     * fragment, and always ends with a full stop.
+     */
+    fun cutTail(text: String): String {
+        var working = text.trim()
+        if (working.isEmpty()) return ""
+        val enders = charArrayOf('.', '؟', '!', '۔')
+        if (working.last() in enders) return working
+        // A sentence end in the last part of the text is the best cut there is.
+        val lastEnd = working.indexOfLast { it in enders }
+        if (lastEnd >= 0 && lastEnd >= (working.length * 6) / 10) {
+            return working.substring(0, lastEnd + 1).trim()
+        }
+        working = working.trimEnd('،', ',', ' ', '-', ':', '؛')
+        // Drop a trailing fragment: anything under three letters is a cut word, not a word.
+        val cut = working.lastIndexOf(' ')
+        if (cut > 0) {
+            val last = working.substring(cut + 1).trim('،', '.', ' ', '؟', '!')
+            if (last.length < 3) working = working.substring(0, cut).trimEnd('،', ',', ' ')
+        }
+        if (working.isEmpty()) return ""
+        return working.trimEnd('،', ',', ' ') + "."
+    }
+
     fun firstSentence(text: String): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return ""

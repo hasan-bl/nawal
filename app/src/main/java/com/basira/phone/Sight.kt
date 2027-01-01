@@ -277,7 +277,7 @@ object Sight {
             if (readText != null) return both(null, readText, sparse)
             return if (screen) "ما قدرت أترجم وصف الشاشة." else CAMERA_FAILED
         }
-        val text = Arabic.cleanArabic(Arabic.arabize(arabic))
+        val text = Arabic.cutTail(Arabic.cleanArabic(Arabic.arabize(arabic)))
         if (!Arabic.speaksArabic(text)) {
             Trace.event(context, "sight: phone answer rejected reason=" + (Arabic.rejectReason(text) ?: "unknown"))
             if (readText != null) return both(null, readText, sparse)

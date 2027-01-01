@@ -543,7 +543,7 @@ object Local {
      * settings were two truths, and at 1280 his cycle went to 6.6-17.6 seconds. A different size
      * is a code change with a measurement behind it, not something for him to get wrong at 3 a.m.
      */
-    const val EDGE = 512
+    const val EDGE = 1280
     private const val SCREEN_EDGE = 1280
 
     /**

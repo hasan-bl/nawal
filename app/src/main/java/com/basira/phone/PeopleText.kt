@@ -10,21 +10,43 @@ package com.basira.phone
  */
 object PeopleText {
 
-    /** Every way the model has said "a person" in our own runs. */
-    private val WORDS = listOf(
-        "أشخاص", "أشخاصاً", "الأشخاص", "شخص", "شخصاً", "الشخص", "شخصان", "أشخاصٌ",
-        "رجل", "رجلاً", "الرجل", "رجال", "امرأة", "المرأة", "نساء", "سيدة", "السيدة",
-        "طفل", "طفلاً", "الطفل", "أطفال", "طفلة", "ولد", "الولد", "بنت", "فتاة", "الفتاة",
-        "شاب", "الشاب", "شابة", "وجه", "وجهاً", "الوجه", "وجوه", "أحد", "أحداً",
-        "حشد", "الحشد", "ناس", "الناس", "أناس", "مارة", "المارة", "الشخصان", "رجالاً",
+    /**
+     * Every way the model has said "a person" in our own runs, matched word by word.
+     *
+     * Whole words, not substrings: «أحدهما» (one of the two) contains «أحد», and matching inside
+     * words stripped a true sentence about two animals in our own test.
+     */
+    private val EXACT = setOf(
+        "أحد", "أحداً", "أحدا", "شخص", "شخصاً", "شخصا", "شخصان", "أشخاص", "أشخاصاً", "أشخاصا",
+        "رجل", "رجلاً", "رجلا", "رجال", "رجالاً", "امرأة", "امرأتان", "نساء", "طفل", "طفلاً",
+        "طفلة", "أطفال", "ولد", "بنت", "فتاة", "شاب", "شابة", "وجه", "وجهاً", "وجوه",
+        "حشد", "ناس", "أناس", "مارة", "سيدة", "سيد", "الناس", "الأشخاص", "الشخص", "الرجل",
+        "المرأة", "الطفل", "الولد", "الفتاة", "الشاب", "الوجه", "الحشد", "السيدة", "شخصين",
+        "رجلين", "امرأتين", "أطفالاً", "أشخاصٌ",
     )
+
+    /** Stems that carry the same meaning whatever the ending is. */
+    private val STEMS = listOf("أشخاص", "شخص", "رجال", "امرأ", "نساء", "أطفال", "طفل", "وجوه", "وجوها")
+
+    private fun normalize(word: String): String {
+        var w = word.trim().trim('،', '.', '؟', '!', ':', '؛', '(', ')', '"', '«', '»', '-')
+        w = w.replace("\u064B", "").replace("\u064C", "").replace("\u064D", "")
+            .replace("\u064E", "").replace("\u064F", "").replace("\u0650", "")
+            .replace("\u0651", "").replace("\u0652", "")
+        if (w.length > 2 && (w[0] == 'و' || w[0] == 'ف')) w = w.substring(1)
+        return w
+    }
+
+    fun mentions(text: String): Boolean = text.split(Regex("\\s+")).any { raw ->
+        val w = normalize(raw)
+        w.isNotEmpty() && (w in EXACT || STEMS.any { w.startsWith(it) })
+    }
 
     /** The one sentence he hears when there is nobody in the frame. */
     const val NO_ONE = "ولا أرى أحداً في الصورة."
 
     data class Result(val text: String, val stripped: Int, val saidPeople: Boolean, val added: Boolean)
 
-    fun mentions(text: String): Boolean = WORDS.any { text.contains(it) }
 
     /**
      * [text] with every clause about a person removed when [people] is zero, and one true sentence
