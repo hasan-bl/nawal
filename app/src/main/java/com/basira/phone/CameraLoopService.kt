@@ -293,6 +293,8 @@ class CameraLoopService : Service(), LifecycleOwner {
         noFrameTicks = 0
         shots++
         val edge = Photo.edge(this)
+        // The full frame goes to the reading; the model gets the small copy.
+        Frame.keep(raw)
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@CameraLoopService) }
         if (bytes.isEmpty()) return
         describeFrame(bytes, source, startedAt, heat)
@@ -391,10 +393,14 @@ class CameraLoopService : Service(), LifecycleOwner {
             return
         }
         // A frame with almost nothing in it makes a small model invent. Not described at all.
-        if (bytes.size < Photo.edge(this) * 20) {
+        // The threshold is a fixed floor on the JPEG, not a multiple of the edge: tying it to the
+        // edge meant that raising the resolution from 512 to 1280 raised the floor fivefold, and
+        // every frame of his at 1280 was dropped as "too small" — 19 KB against a 25 KB floor.
+        if (bytes.size < MIN_FRAME_BYTES) {
             Trace.event(
                 this,
                 "loop service: frame too small bytes=" + bytes.size + " edge=" + Photo.edge(this) +
+                    " floor=" + MIN_FRAME_BYTES +
                     " sent=none shot=" + shots,
             )
             if (System.currentTimeMillis() - lastDarkAt > DARK_LINE_MS) {
@@ -514,7 +520,10 @@ class CameraLoopService : Service(), LifecycleOwner {
         private const val SHORT_LINE = 15
 
         /** How often the dark-frame line may be said: once a minute at most. */
-        /** Continuous mode reads the text at most this often, and only on a steady frame. */
+        /** The smallest JPEG worth describing. A real frame of his is around 20 KB. */
+    private const val MIN_FRAME_BYTES = 6_000
+
+    /** Continuous mode reads the text at most this often, and only on a steady frame. */
     private const val TEXT_READ_EVERY_MS = 8_000L
 
     private const val DARK_LINE_MS = 60_000L

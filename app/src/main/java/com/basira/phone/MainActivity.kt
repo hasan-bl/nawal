@@ -152,7 +152,6 @@ class MainActivity : ComponentActivity() {
     private var status by mutableStateOf("جاهز")
     private var running by mutableStateOf(false)
     private var localOn by mutableStateOf(false)
-    private var imageEdge by mutableStateOf(512)
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
     /** A page is read at its own resolution: this is the largest edge the reader ever keeps. */
@@ -454,7 +453,6 @@ class MainActivity : ComponentActivity() {
             if (freed > 0) Trace.event(context, "model: freed " + freed / (1024 * 1024) + " MiB")
             hasTorch = deviceHasFlash()
             localOn = Local.enabled(context)
-            imageEdge = Local.edge(context)
             recognitionOn = Recognition.enabled(context)
             withContext(Dispatchers.IO) { Speak.warm(context) }
             // The engine's real maximum rate is measured once, in the background: the probe binds
@@ -724,35 +722,6 @@ class MainActivity : ComponentActivity() {
                         Describe.DEVICE -> "على الجهاز"
                         else -> "تلقائي"
                     },
-                    fontSize = 18.sp,
-                    modifier = Modifier.clearAndSetSemantics { },
-                )
-            }
-            // His decision, 31 Dec: the resolution of the picture is his to move, and the smaller
-            // one is the default in this build so he feels the difference at once. It takes effect
-            // on the next description, with no reinstall.
-            Button(
-                onClick = {
-                    val next = if (imageEdge == Local.EDGE_SMALL) Local.EDGE_FULL else Local.EDGE_SMALL
-                    Local.setEdge(context, next)
-                    imageEdge = next
-                    Trace.event(context, "press: image-edge " + next)
-                    val line = if (next == Local.EDGE_SMALL) {
-                        "دقة الصورة: 512، أسرع."
-                    } else {
-                        "دقة الصورة: 1280، أدق وأبطأ."
-                    }
-                    status = line
-                    Speak.ui(context, line)
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
-                    contentDescription = "دقة الصورة: " + imageEdge +
-                        ". الخيارات: 512 أسرع، أو 1280 أدق. اضغط للتبديل"
-                    stateDescription = imageEdge.toString()
-                },
-            ) {
-                Text(
-                    "دقة الصورة: " + imageEdge,
                     fontSize = 18.sp,
                     modifier = Modifier.clearAndSetSemantics { },
                 )
@@ -1461,24 +1430,6 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics { contentDescription = "دقة القراءة " + Ocr.qualityLabel(context) + ". الخيارات: أدق، أسرع." },
             ) {
                 Text("دقة القراءة: " + Ocr.qualityLabel(context), fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { })
-            }
-            Button(
-                onClick = {
-                    val detailed = !Local.detailed(context)
-                    Local.setDetailed(context, detailed)
-                    Trace.event(context, "press: length " + if (detailed) "detailed" else "short")
-                    status = when {
-                        detailed && running -> "وصف مفصل: جملتان أو ثلاث تصف المشهد. وهو أبطأ من أن يلحق بالوصف المستمر."
-                        detailed -> "وصف مفصل: جملتان أو ثلاث تصف ما أمامك والأشخاص والأشياء والمكان."
-                        else -> "وصف قصير: جملة واحدة، أهم شيء وأين هو."
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) {
-                Text(
-                    if (Local.detailed(context)) "طول الوصف: مفصل، جملتان أو ثلاث" else "طول الوصف: قصير، جملة واحدة",
-                    fontSize = 18.sp,
-                )
             }
             Button(
                 onClick = {
@@ -2703,6 +2654,8 @@ class MainActivity : ComponentActivity() {
                 Trace.event(this@MainActivity, "things: the frame vanished from the cache, taking another")
                 continue
             }
+            // The full frame is kept for the reading; the small one goes to the model.
+            Frame.keep(raw)
             val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, Photo.edge(this@MainActivity)) }
             file.delete()
             val vector = withContext(Dispatchers.IO) { Things.embed(this@MainActivity, bytes) }
@@ -3096,7 +3049,16 @@ class MainActivity : ComponentActivity() {
         val edge = Photo.edge(this)
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.event(this, "glasses: frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
-        val text = answer(bytes)
+        var text = answer(bytes)
+        // The model names people who are not there. The detector answers, and the app removes
+        // what cannot be true before he hears it.
+        val people = withContext(Dispatchers.IO) { People.count(this@MainActivity, bytes) }
+        val fixed = PeopleText.strip(text, if (people < 0) 1 else people)
+        Trace.event(
+            this@MainActivity,
+            "sight: people=" + people + " model_said_people=" + fixed.saidPeople + " stripped=" + fixed.stripped,
+        )
+        if (fixed.added) text = fixed.text
         if (text.isBlank()) {
             Trace.event(this, "glasses: no description from the frame")
             status = "لم يصل وصف من صورة النظارة"
@@ -3321,7 +3283,7 @@ class MainActivity : ComponentActivity() {
         var text = ""
         // The text gate, before any model is asked: a page, a sign or a document is read by the
         // OCR and answered as writing, because the model invents people on those frames.
-        val gatedText = Sight.textGate(this, bytes)
+        val gatedText = Sight.textGate(this, Frame.forReading(bytes))
         if (gatedText != null) {
             val line = Sight.textAnswer(gatedText)
             status = line

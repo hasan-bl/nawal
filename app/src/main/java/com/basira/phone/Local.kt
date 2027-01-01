@@ -205,13 +205,16 @@ object Local {
         "إن لم تكن الصورة واضحة قل فقط: ما أشوف شي واضح."
 
     /** "short" or "detailed": his choice, saved. Short is one sentence and fewer tokens. */
-    fun detailed(context: android.content.Context): Boolean =
-        context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-            .getString("length", "short") == "detailed"
+    /**
+     * One length, and it is the one that describes a scene: the short mode collapsed to «الشيء هو
+     * سرير» and the switch asked him to choose between two things he could not hear the difference
+     * of in advance. The choice is gone; this always answers as a scene description.
+     */
+    fun detailed(context: android.content.Context): Boolean = true
 
-    fun setDetailed(context: android.content.Context, value: Boolean) =
-        context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
-            .edit().putString("length", if (value) "detailed" else "short").apply()
+    fun setDetailed(context: android.content.Context, value: Boolean) {
+        // Kept for older callers; the preference no longer decides anything.
+    }
     private const val MAX_TOKENS_SHORT = 34
     // Two short sentences, not a paragraph: this is the cap that keeps the invention out.
     private const val MAX_TOKENS_DETAILED = 56
@@ -535,26 +538,19 @@ object Local {
      * still writing the rest. A caller that speaks nothing simply ignores it.
      */
     /** The two edges he can choose between, and the one the screen path keeps for itself. */
-    // 512 lands on 384x512 for his camera, which is the frame 2.11.57 was already sending: his
-    // speed test has to compare against what he has today, not against a larger picture.
-    const val EDGE_SMALL = 512
-    const val EDGE_FULL = 1280
+    /**
+     * One size, chosen by measurement on his phone and fixed here. The switch is gone: two
+     * settings were two truths, and at 1280 his cycle went to 6.6-17.6 seconds. A different size
+     * is a code change with a measurement behind it, not something for him to get wrong at 3 a.m.
+     */
+    const val EDGE = 512
     private const val SCREEN_EDGE = 1280
 
     /**
      * The edge a camera frame is reduced to before it goes to the model. His setting, and it takes
      * effect on the next description without a reinstall. 640 unless he moves it.
      */
-    fun edge(context: Context): Int {
-        val stored = context.getSharedPreferences("nawal", Context.MODE_PRIVATE)
-            .getInt("image_edge", EDGE_SMALL)
-        return if (stored == EDGE_FULL) EDGE_FULL else EDGE_SMALL
-    }
-
-    fun setEdge(context: Context, value: Int) =
-        context.getSharedPreferences("nawal", Context.MODE_PRIVATE).edit()
-            .putInt("image_edge", if (value == EDGE_FULL) EDGE_FULL else EDGE_SMALL)
-            .apply()
+    fun edge(context: Context): Int = EDGE
 
     /**
      * A JPEG reduced so its long edge is [maxEdge], re-encoded once. Anything already that small

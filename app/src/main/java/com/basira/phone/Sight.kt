@@ -25,10 +25,13 @@ object Sight {
      */
     suspend fun textGate(context: Context, jpeg: ByteArray, continuous: Boolean = false): String? {
         val mode = Ocr.mode(context)
+        // The reading gets the full frame, not the 512 copy the model is given: real photographs
+        // of print are unreadable at 512, measured in our own harness.
+        val forReading = Frame.forReading(jpeg)
         val read = if (mode == Ocr.MODEL) {
             null
         } else {
-            runCatching { withContext(Dispatchers.IO) { Ocr.read(context, jpeg) } }.getOrNull()
+            runCatching { withContext(Dispatchers.IO) { Ocr.read(context, forReading) } }.getOrNull()
         }
         val decision = TextGate.decide(mode, read != null, read?.chars ?: 0, read?.coverage ?: 0.0)
         Trace.event(
@@ -302,7 +305,19 @@ object Sight {
         }
         // The caller that speaks as it goes gets the description, not the text: the text is read
         // after it, and a streamed sentence cannot be followed by a rewrite.
-        onAnswer?.invoke(if (screen) (readText ?: text) else text, screen && readText != null)
+        // The same rule as the button path: a person who is not in the frame is not described.
+        var said = text
+        if (!screen) {
+            val people = withContext(Dispatchers.IO) { People.count(context, jpeg) }
+            val fixed = PeopleText.strip(said, if (people < 0) 1 else people)
+            Trace.event(
+                context,
+                "sight: people=" + people + " model_said_people=" + fixed.saidPeople +
+                    " stripped=" + fixed.stripped + " continuous=" + continuous,
+            )
+            if (fixed.added) said = fixed.text
+        }
+        onAnswer?.invoke(if (screen) (readText ?: text) else said, screen && readText != null)
         // Which half came from which engine, in numbers: the sentence from the model, the words
         // from the OCR. A line that merges them cannot answer "who said this" later.
         Trace.event(
@@ -311,7 +326,7 @@ object Sight {
                 " text_source=" + (if (readText != null) "ocr" else "none") +
                 " sent=" + (if (screen) "screen" else "camera") + " continuous=" + continuous,
         )
-        return why + both(text, readText, sparse, if (screen) TEXT_LABEL else CAMERA_TEXT_LABEL)
+        return why + both(said, readText, sparse, if (screen) TEXT_LABEL else CAMERA_TEXT_LABEL)
     }
 
     /**
