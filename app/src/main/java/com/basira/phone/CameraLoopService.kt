@@ -470,7 +470,11 @@ class CameraLoopService : Service(), LifecycleOwner {
         if (line.trim().length < SHORT_LINE) {
             // Two questions and still no sentence: say why, once a minute, instead of leaving him
             // with a loop that has gone quiet for no reason he can hear.
-            Trace.event(this, "loop service: answer too short, not spoken chars=" + line.trim().length)
+            Trace.event(
+                this,
+                "loop service: answer too short, not spoken chars=" + line.trim().length +
+                    " text=" + line.trim().take(120),
+            )
             if (System.currentTimeMillis() - lastShortAt > DARK_LINE_MS) {
                 lastShortAt = System.currentTimeMillis()
                 Speak.sayTimed(this, "ما قدرت أصف هذه اللقطة. ثبّت الهاتف أو قرّب أكثر.") { }

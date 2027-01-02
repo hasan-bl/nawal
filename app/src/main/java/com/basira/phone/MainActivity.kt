@@ -3212,20 +3212,7 @@ class MainActivity : ComponentActivity() {
                 Vision.analyse(this@MainActivity, raw)
             }
         } else null
-        var answer = answer(bytes)
-        // The face detector already runs on this frame and already logs `faces=`. It is the guard:
-        // if it found no face and the description talks about people, those clauses go. With the
-        // detector off there is no evidence either way, so nothing is removed.
-        val faces = faceJob?.let { runCatching { it.await() }.getOrNull()?.faces?.size }
-        if (answer.isNotBlank() && faces != null) {
-            val guarded = PeopleText.strip(answer, if (faces > 0) 1 else 0)
-            Trace.event(
-                this,
-                "sight: faces=" + faces + " model_said_people=" + guarded.saidPeople +
-                    " stripped=" + guarded.stripped + " added=" + guarded.added,
-            )
-            if (guarded.added) answer = guarded.text
-        }
+        val answer = answer(bytes)
         if (answer.isBlank()) {
             faceJob?.cancel()
             status = "لم يصل وصف"
@@ -3361,7 +3348,13 @@ class MainActivity : ComponentActivity() {
                         // The first finished sentence goes to his ear while the model is still
                         // writing the rest. Short mode is one sentence, so it stops there.
                         if (streamedSpeech > 0 && !Local.detailed(this@MainActivity)) return@describe
-                        if (speakPiece(this@MainActivity, piece, first = streamedSpeech == 0)) {
+                        // Only a finished sentence is spoken from the stream. The last piece is
+                        // often a word cut in half by the token budget — «…يوجد كرسي آخر ب» —
+                        // and speaking it before the final text is trimmed is exactly how the
+                        // fragment reached his ear twice.
+                        val tail = piece.trimEnd()
+                        val finished = tail.isNotEmpty() && tail.last() in ".!؟"
+                        if (finished && speakPiece(this@MainActivity, piece, first = streamedSpeech == 0)) {
                             streamedSpeech++
                         }
                     }

@@ -303,26 +303,9 @@ object Sight {
             readText = cameraText(context, jpeg, allowText = allowText, continuous = continuous)
             sparse = false
         }
-        // The face detector the app already runs is the guard: no face in the frame means the
-        // description may not talk about people. A face that is there leaves it untouched.
-        var said = text
-        if (!screen) {
-            val faces = runCatching { withContext(Dispatchers.IO) { Vision.analyse(context, jpeg) } }
-                .getOrNull()?.faces?.size
-            if (faces != null) {
-                val guarded = PeopleText.strip(said, if (faces > 0) 1 else 0)
-                Trace.event(
-                    context,
-                    "sight: faces=" + faces + " model_said_people=" + guarded.saidPeople +
-                        " stripped=" + guarded.stripped + " added=" + guarded.added +
-                        " continuous=" + continuous,
-                )
-                if (guarded.added) said = guarded.text
-            }
-        }
         // The caller that speaks as it goes gets the description, not the text: the text is read
         // after it, and a streamed sentence cannot be followed by a rewrite.
-        onAnswer?.invoke(if (screen) (readText ?: text) else said, screen && readText != null)
+        onAnswer?.invoke(if (screen) (readText ?: text) else text, screen && readText != null)
         // Which half came from which engine, in numbers: the sentence from the model, the words
         // from the OCR. A line that merges them cannot answer "who said this" later.
         Trace.event(
@@ -331,7 +314,7 @@ object Sight {
                 " text_source=" + (if (readText != null) "ocr" else "none") +
                 " sent=" + (if (screen) "screen" else "camera") + " continuous=" + continuous,
         )
-        return why + both(said, readText, sparse, if (screen) TEXT_LABEL else CAMERA_TEXT_LABEL)
+        return why + both(text, readText, sparse, if (screen) TEXT_LABEL else CAMERA_TEXT_LABEL)
     }
 
     /**
