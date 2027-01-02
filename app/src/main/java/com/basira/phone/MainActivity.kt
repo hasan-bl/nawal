@@ -3073,7 +3073,7 @@ class MainActivity : ComponentActivity() {
         val edge = Photo.edge(this)
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.event(this, "glasses: frame " + raw.size + " -> " + bytes.size + " edge=" + edge)
-        val text = answer(bytes)
+        val text = answer(bytes, allowText = !loopRunning)
         if (text.isBlank()) {
             Trace.event(this, "glasses: no description from the frame")
             status = "لم يصل وصف من صورة النظارة"
@@ -3311,13 +3311,15 @@ class MainActivity : ComponentActivity() {
         return answer
     }
 
-    private suspend fun answer(bytes: ByteArray): String {
+    private suspend fun answer(bytes: ByteArray, allowText: Boolean = true): String {
         streamedSpeech = 0
         pendingNotice = null
         var text = ""
         // The text gate, before any model is asked: a page, a sign or a document is read by the
         // OCR and answered as writing, because the model invents people on those frames.
-        val gatedText = Sight.textGate(this, Frame.forReading(bytes))
+        // Reading is for the single shot and for «اقرأ نص», never for the continuous loop: his
+        // 2.11.66 log had 186 `ocr:` lines across nine loop frames, ~1.5 s of dead time each.
+        val gatedText = if (allowText) Sight.textGate(this, Frame.forReading(bytes)) else null
         if (gatedText != null) {
             val line = Sight.textAnswer(gatedText)
             status = line

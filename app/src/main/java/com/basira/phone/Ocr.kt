@@ -117,15 +117,28 @@ object Ocr {
         bitmap.recycle()
         val text = OnnxOcr.read(context, gray.pixels, gray.width, gray.height)
         if (text == null) {
-            Trace.event(context, "ocr: engine not available")
+            // Two different things used to share one message: an engine that cannot load, and a
+            // frame that simply holds no text. His log had 14 "engine not available" beside reads
+            // that had run for a second.
+            val usable = runCatching { OnnxOcr.warm(context) }.getOrDefault(false)
+            Trace.event(
+                context,
+                "ocr: nothing read size=" + gray.width + "x" + gray.height +
+                    " engine=" + (if (usable) "loaded" else "unavailable") +
+                    " ms=" + (System.currentTimeMillis() - started),
+            )
             return null
         }
         val assembled = assemble(text)
+        // The share of the frame's rows that carry ink, measured on the grayscale the engine was
+        // given. It was a hard-coded 0.0, which made the gate's "coverage >= 0.25" impossible and
+        // threw away every read that had actually worked.
+        val coverage = OnnxOcr.inkCoverage(gray.pixels, gray.width, gray.height)
         val read = Read(
             text = assembled,
             chars = assembled.length,
             ms = System.currentTimeMillis() - started,
-            coverage = 0.0,
+            coverage = coverage,
             confidence = 0,
             words = assembled.split(" ").count { it.isNotBlank() },
             width = gray.width,

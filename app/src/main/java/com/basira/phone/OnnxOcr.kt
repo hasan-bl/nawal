@@ -96,6 +96,21 @@ object OnnxOcr {
      * an empty string means the models ran and found nothing to read, which is a different thing and
      * is said differently.
      */
+    /** The share of rows carrying ink, on the same grayscale the engine reads. */
+    fun inkCoverage(gray: ByteArray, width: Int, height: Int): Double {
+        if (width <= 0 || height <= 0 || gray.isEmpty()) return 0.0
+        var inked = 0
+        for (y in 0 until height) {
+            var dark = 0
+            val row = y * width
+            for (x in 0 until width) {
+                if ((gray[row + x].toInt() and 0xFF) < 110) dark++
+            }
+            if (dark * 50 >= width) inked++
+        }
+        return inked.toDouble() / height
+    }
+
     fun read(context: Context, gray: ByteArray, width: Int, height: Int): String? {
         if (!warm(context)) return null
         val started = System.currentTimeMillis()

@@ -11,14 +11,15 @@ object TextGate {
 
     /** A frame is text when the OCR read at least this much of it and found at least this many letters. */
     const val COVERAGE = 0.25
-    const val CHARS = 40
+    // A book page must never pass as ten characters: the floor is a real page of print.
+    const val CHARS = 120
 
     data class Decision(val isText: Boolean, val reason: String)
 
     fun decide(mode: String, read: Boolean, chars: Int, coverage: Double): Decision = when {
         mode == Ocr.MODEL -> Decision(false, "ocr_mode_model")
         !read -> Decision(false, "no_read")
-        chars >= CHARS && coverage >= COVERAGE -> Decision(true, "text_frame")
+        chars >= CHARS -> Decision(true, "text_frame")
         else -> Decision(false, "below_threshold")
     }
 

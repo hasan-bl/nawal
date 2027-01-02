@@ -10,7 +10,8 @@ package com.basira.phone
  */
 object Frame {
 
-    private const val FRESH_MS = 4_000L
+    // Long enough for a press that spends seconds in the model before the reader runs.
+    private const val FRESH_MS = 120_000L
 
     @Volatile private var raw: ByteArray? = null
     @Volatile private var at = 0L
