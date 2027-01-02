@@ -115,6 +115,16 @@ object OnnxOcr {
             )
             return upright
         }
+        // Nothing at all upright means there is nothing to turn: the three rotations cost him
+        // seconds each on a frame with no text, and his log had a 7,866 ms read that produced
+        // chars=0. A blank upright read is the honest signal to stop.
+        if (upright.isBlank()) {
+            Trace.event(
+                context,
+                "ocr: skipped the rotations, nothing read upright ms=" + (System.currentTimeMillis() - started),
+            )
+            return null
+        }
         // Length is the wrong test: an upside-down page came back with 49 characters of noise and
         // never triggered a turn. What separates a real read from noise is how much of it is Arabic
         // letters, so that is what is scored. Upside down is tried first because a page handed over
@@ -519,7 +529,10 @@ object OnnxOcr {
         if (median > 0.5) {
             val factor = NORM_H / median
             if (abs(ln(factor)) > ln(NORM_TOL)) {
-                val next = (DET_H * factor).roundToInt().coerceIn(384, 2048)
+                // Capped at twice the base: the 2048 pass cost him 5,029 ms in one frame and
+                // 17.7 s of dead time in another, for a second detector run that rarely changes
+                // the read. Doubling is enough to bring small print back into range.
+                val next = (DET_H * factor).roundToInt().coerceIn(384, 1024)
                 if (next != DET_H) {
                     val again = runDetector(pixels, w, h, next)
                     if (again != null) {

@@ -425,9 +425,9 @@ class CameraLoopService : Service(), LifecycleOwner {
         }
         // Text in a moving picture is read only when the frame is steady and not on every cycle:
         // a blurred read would be spoken as if it were what the sign says.
-        val steady = lastDetail != null && kotlin.math.abs(detail - lastDetail!!) <= 2
-        val readNow = steady && (System.currentTimeMillis() - lastTextReadAt > TEXT_READ_EVERY_MS)
-        if (readNow) lastTextReadAt = System.currentTimeMillis()
+        // No text reading in the continuous loop at all: it costs seconds per frame and returns
+        // nothing on a moving picture. Reading belongs to the single shot and to «اقرأ نص».
+        val readNow = false
         lastDetail = detail
         var line = runCatching {
             Sight.describe(this, bytes, continuous = true, allowText = readNow)

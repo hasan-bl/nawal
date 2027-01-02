@@ -3089,6 +3089,8 @@ class MainActivity : ComponentActivity() {
         loopGlassesOverride || (GlassesPrefs.enabled(this) && Glasses.registered())
 
     private suspend fun describeOnce(): String = describeLock.withLock {
+        // The moment he pressed: everything after this is time he spends waiting.
+        framePressAt = System.currentTimeMillis()
         // One source, chosen once: with the glasses switch on, or with a loop started from the
         // glasses' own button, the phone camera is never opened for this frame.
         if (glassesSource()) {
@@ -3217,6 +3219,9 @@ class MainActivity : ComponentActivity() {
         }
         val edge = Photo.edge(this)
         frameEdge = edge
+        // The reader gets the camera frame, not the 960x1280 copy: at that size the
+        // letters are a few pixels tall and every read came back empty on his phone.
+        Frame.keep(raw)
         val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, edge, trace = this@MainActivity) }
         Trace.mark(this, "photo: edge=" + edge + " bytes=" + bytes.size)
         file.delete()
@@ -3628,11 +3633,16 @@ class MainActivity : ComponentActivity() {
         text.replace(Regex("[\\r\\n\\t]+"), " ").replace("\"", "'").trim().take(600)
 
     /** One line per frame, posted: the split that tells us what to optimise. */
+    private var framePressAt = 0L
+
     private fun reportFrame() {
         Trace.event(
             this,
             "frame capture=" + frameCaptureMs + "ms model=" + frameModelMs + "ms translate=" +
                 frameTranslateMs + "ms chars=" + frameChars + " length=" + frameLength +
+                // Press to speech: the number he actually waits, which the other fields never
+                // added up to — his session was 4.6 s of work and 10 s of waiting.
+                " total=" + (if (framePressAt > 0) (System.currentTimeMillis() - framePressAt) else 0) + "ms" +
                 " edge=" + frameEdge +
                 " backend=" + Local.backendUsed + " why=" + Local.backendErrors.take(200) +
                 " model=" + Local.current(this).id +

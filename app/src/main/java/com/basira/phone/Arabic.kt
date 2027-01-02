@@ -474,11 +474,8 @@ object Arabic {
         }
         working = working.trimEnd('،', ',', ' ', '-', ':', '؛', '.')
         if (working.isEmpty()) return ""
-        // A sentence end near the end of the text is a better cut than the word boundary.
-        val lastEnd = working.indexOfLast { it in enders }
-        if (lastEnd >= 0 && lastEnd >= (working.length * 6) / 10) {
-            return working.substring(0, lastEnd + 1).trim()
-        }
+        // Nothing is shortened: only a fragment of a word is dropped. His instruction is to hear
+        // the whole answer, so an earlier full stop is never used as a cut.
         return working + "."
     }
 

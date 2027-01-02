@@ -299,8 +299,10 @@ object Sight {
         }
         // Text in the scene is read by the OCR engine, not by the model: the model called a
         // legible shop sign "a sign in Arabic". The call logs a reason whether or not it reads.
-        if (!screen) {
-            readText = cameraText(context, jpeg, allowText = allowText, continuous = continuous)
+        // His instruction, 05:31: text is read when he presses «صف ما أمامي», never inside the
+        // continuous loop. The read-screen path is untouched — it is the one that exists for text.
+        if (!screen && allowText) {
+            readText = cameraText(context, jpeg, allowText = true, continuous = continuous)
             sparse = false
         }
         // The caller that speaks as it goes gets the description, not the text: the text is read

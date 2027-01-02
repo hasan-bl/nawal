@@ -199,8 +199,11 @@ object Local {
     // text, which now belongs to the OCR. This is that instruction, brought back word for word, with
     // the budget kept at 96 and the trim kept. The person guard, not the wording, is what keeps the
     // invented people out.
-    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف ما في الصورة في جملتين، واذكر الجهة. " +
-        "لا تخمّن، ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
+    // His words, 05:35: «صف مفصلاً قدر المستطاع». The instruction carries that sentence itself,
+    // and the answer is not shortened afterwards.
+    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف مفصلاً قدر المستطاع: ما في الصورة، " +
+        "وما حوله، والجهة، والتفاصيل التي تراها. لا تخمّن، ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين " +
+        "بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
 
     /** The second question, when the first answer was a refusal or our own instruction echoed. */
     const val PROMPT_RETRY_FULL = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث: ما أمامك، " +
