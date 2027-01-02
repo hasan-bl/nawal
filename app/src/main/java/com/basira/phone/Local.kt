@@ -214,11 +214,14 @@ object Local {
      * سرير» and the switch asked him to choose between two things he could not hear the difference
      * of in advance. The choice is gone; this always answers as a scene description.
      */
-    fun detailed(context: android.content.Context): Boolean = true
+    /** His choice again: detailed is the default, and short is one sentence. */
+    fun detailed(context: android.content.Context): Boolean =
+        context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+            .getString("length", "detailed") == "detailed"
 
-    fun setDetailed(context: android.content.Context, value: Boolean) {
-        // Kept for older callers; the preference no longer decides anything.
-    }
+    fun setDetailed(context: android.content.Context, value: Boolean) =
+        context.getSharedPreferences("nawal", android.content.Context.MODE_PRIVATE)
+            .edit().putString("length", if (value) "detailed" else "short").apply()
     private const val MAX_TOKENS_SHORT = 34
     // Two short sentences, not a paragraph: this is the cap that keeps the invention out.
     private const val MAX_TOKENS_DETAILED = 56

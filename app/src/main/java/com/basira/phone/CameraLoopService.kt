@@ -445,12 +445,13 @@ class CameraLoopService : Service(), LifecycleOwner {
             System.currentTimeMillis() - lastLineAt < CONTRADICTION_MS &&
             overlap(line, lastLine) < 0.15f
         ) {
+            // He would rather hear a wrong sentence he can argue with than silence he cannot
+            // tell from a crash: the newer answer is spoken, and the clash is only recorded.
             Trace.event(
                 this,
-                "loop service: contradiction inside " + CONTRADICTION_MS + "ms, not spoken head=" +
-                    line.take(60),
+                "loop service: contradiction inside " + CONTRADICTION_MS + "ms, spoken anyway head=" +
+                    line.take(80),
             )
-            return
         }
         if (line.isNotBlank() && lastLine.isNotBlank() && overlap(line, lastLine) >= 0.75f) {
             // The same scene in almost the same words: the picture did not change, and reading it
@@ -472,10 +473,13 @@ class CameraLoopService : Service(), LifecycleOwner {
             // with a loop that has gone quiet for no reason he can hear.
             Trace.event(
                 this,
-                "loop service: answer too short, not spoken chars=" + line.trim().length +
+                "loop service: answer short, spoken anyway chars=" + line.trim().length +
                     " text=" + line.trim().take(120),
             )
-            if (System.currentTimeMillis() - lastShortAt > DARK_LINE_MS) {
+            if (line.trim().isNotEmpty()) {
+                // Say what the model said, however short, rather than nothing.
+                Speak.sayTimed(this, line.trim()) { }
+            } else if (System.currentTimeMillis() - lastShortAt > DARK_LINE_MS) {
                 lastShortAt = System.currentTimeMillis()
                 Speak.sayTimed(this, "ما قدرت أصف هذه اللقطة. ثبّت الهاتف أو قرّب أكثر.") { }
             }

@@ -18,8 +18,8 @@ android {
         applicationId = "com.basira.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 251
-        versionName = "2.11.63"
+        versionCode = 252
+        versionName = "2.11.64"
         ndk { abiFilters += listOf("arm64-v8a") }
         // Meta Wearables DAT in Developer Mode: app attestation is not used, so both values are
         // the literal 0. They are placeholders because the SDK reads them from the merged manifest.

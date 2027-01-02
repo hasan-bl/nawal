@@ -726,6 +726,30 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.clearAndSetSemantics { },
                 )
             }
+            // His choice, back where it was: detailed by default, short on one press.
+            Button(
+                onClick = {
+                    val detailed = !Local.detailed(context)
+                    Local.setDetailed(context, detailed)
+                    Trace.event(context, "press: length " + if (detailed) "detailed" else "short")
+                    val line = if (detailed) {
+                        "وصف مفصل: جملتان أو ثلاث تصف المشهد."
+                    } else {
+                        "وصف قصير: جملة واحدة، أهم شيء وأين هو."
+                    }
+                    status = line
+                    Speak.ui(context, line)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
+                    contentDescription = "طول الوصف: " +
+                        (if (Local.detailed(context)) "مفصل" else "قصير") + ". اضغط للتبديل"
+                },
+            ) {
+                Text(
+                    if (Local.detailed(context)) "طول الوصف: مفصل" else "طول الوصف: قصير",
+                    fontSize = 18.sp,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3133,6 +3157,19 @@ class MainActivity : ComponentActivity() {
         frameName = ""
         frameConf = 0f
         val imageCapture = when {
+            // The loop releases the camera when it stops, and the stale ImageCapture it left
+            // behind still looks valid: his presses then failed 406 times with "Not bound to a
+            // valid Camera" and he heard nothing. A single shot rebinds for itself.
+            !running && !loopRunning && hasCameraPermission() -> {
+                val rebound = openCameraAndWait()?.let { capture }
+                if (rebound == null) {
+                    Trace.event(this, "describe: camera rebind failed, saying so")
+                    status = "تعذّر فتح الكاميرا. جرّب مرة أخرى."
+                    Speak.say(this, status)
+                    return ""
+                }
+                rebound
+            }
             capture != null -> capture!!
             hasCameraPermission() -> openCameraAndWait()?.let { capture } ?: return ""
             else -> {
@@ -3155,8 +3192,9 @@ class MainActivity : ComponentActivity() {
             frameStage = "capture"
             frameError = failure.javaClass.simpleName + ": " + (failure.message ?: "").take(60)
             reportFrame()
-            status = "تعذّر التصوير"
-            status = "تعذّر التصوير"
+            // Silence is the one thing he cannot read: a failed capture says so out loud.
+            status = "تعذّر التصوير. جرّب مرة أخرى."
+            Speak.say(this, status)
             return ""
         }
         frameCaptureMs = System.currentTimeMillis() - captureStartedAt
