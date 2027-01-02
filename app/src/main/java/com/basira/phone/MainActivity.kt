@@ -155,7 +155,6 @@ class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf("main")
     private var busy by mutableStateOf("")
     /** A page is read at its own resolution: this is the largest edge the reader ever keeps. */
-    private val READ_EDGE = 2400
 
     private var readerStatus by mutableStateOf("")
     private var readerText by mutableStateOf("")
@@ -207,6 +206,18 @@ class MainActivity : ComponentActivity() {
     private var listeningFor = ""
     /** How many sentences of the current description were already spoken while the model wrote. */
     private var streamedSpeech = 0
+
+    /** What the frame's text cost and where it came from, printed on every frame line. */
+    private var frameOcrChars = 0
+    private var frameTextSource = "none"
+
+    /**
+     * Whether the model may speak yet.
+     *
+     * The description starts at the same moment as the reading, and until the reading says the
+     * frame is a scene its words must not reach his ear: on a page of print the model invents.
+     */
+    private val speechAllowed = java.util.concurrent.atomic.AtomicBoolean(true)
     private var spoken by mutableStateOf("")
     private var loop: Job? = null
     private var lastSpoken: String = ""
@@ -3155,6 +3166,8 @@ class MainActivity : ComponentActivity() {
         frameError = ""
         frameLength = if (Local.detailed(this)) "detailed" else "short"
         frameFaces = 0
+        frameOcrChars = 0
+        frameTextSource = "none"
         frameSidecarMs = 0L
         frameName = ""
         frameConf = 0f
@@ -3311,6 +3324,34 @@ class MainActivity : ComponentActivity() {
         return answer
     }
 
+    /**
+     * The frame is writing, not a scene: he hears the writing, and the description that started
+     * beside the reading is finished and thrown away rather than killed inside the native call.
+     */
+    private suspend fun answerWithText(read: Ocr.Read?, modelJob: kotlinx.coroutines.Deferred<String>?): String {
+        val line = Sight.textAnswer(read?.text ?: "")
+        frameOcrChars = read?.chars ?: 0
+        frameTextSource = "ocr"
+        status = line
+        spoken = line
+        Trace.event(
+            this,
+            "describe: gated text answer chars=" + line.length +
+                " readMs=" + (read?.ms ?: 0) + " readChars=" + (read?.chars ?: 0) +
+                " pressToTextMs=" + (System.currentTimeMillis() - framePressAt),
+        )
+        Speak.sayNext(this, line)
+        if (modelJob != null) {
+            try {
+                modelJob.await()
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+            }
+        }
+        reportFrame()
+        return line
+    }
+
     private suspend fun answer(bytes: ByteArray, allowText: Boolean = true): String {
         streamedSpeech = 0
         pendingNotice = null
@@ -3319,22 +3360,28 @@ class MainActivity : ComponentActivity() {
         // OCR and answered as writing, because the model invents people on those frames.
         // Reading is for the single shot and for «اقرأ نص», never for the continuous loop: his
         // 2.11.66 log had 186 `ocr:` lines across nine loop frames, ~1.5 s of dead time each.
-        val gatedText = if (allowText) Sight.textGate(this, Frame.forReading(bytes)) else null
-        if (gatedText != null) {
-            val line = Sight.textAnswer(gatedText)
-            status = line
-            spoken = line
-            Trace.event(this, "describe: gated text answer chars=" + line.length)
-            Speak.sayNext(this, line)
-            reportFrame()
-            return line
-        }
+        // The reading starts here and runs beside the description, not before it: reading a page
+        // costs him 2.4 s and the model 4.5 s, and one after the other made every press wait for
+        // both. The continuous loop never reads at all, on any path: his 2.11.68 log had 89 `ocr:`
+        // lines inside one 69 s loop session, two per frame.
+        val mayRead = allowText && !loopRunning && !running
+        val gateJob = if (mayRead) {
+            lifecycleScope.async(Dispatchers.IO) { Sight.readFrame(this@MainActivity, Frame.forReading(bytes)) }
+        } else null
+        speechAllowed.set(gateJob == null)
         val mode = Describe.mode(this)
         val modelReady = Local.ready(this)
         val online = if (mode == Describe.CLOUD) true else Describe.online(this)
         val side = Describe.choose(mode, online, Describe.quotaSpent(this), modelReady)
         var device = side == Describe.DEVICE
         var cloudTried = false
+        if (!device) {
+            // The cloud gets a scene, never a page: the reading decides before anything is sent.
+            val read = gateJob?.let { runCatching { it.await() }.getOrNull() }
+            val gatedText = if (mayRead) Sight.gateOf(this, read) else null
+            if (gatedText != null) return answerWithText(read, null)
+            speechAllowed.set(true)
+        }
         if (!device && mode == Describe.AUTO) {
             // The mixed mode: the cloud gets its chance, and a failure is silent. He hears the
             // description, never the attempt.
@@ -3388,8 +3435,13 @@ class MainActivity : ComponentActivity() {
             if (true) {
                 Trace.mark(this, "describe: local path")
                 val modelStartedAt = System.currentTimeMillis()
-                var rawEnglish = withContext(Dispatchers.IO) {
+                // Asked for now, while the reading is still running: two jobs, one press, nothing
+                // queued between them.
+                val modelJob = lifecycleScope.async(Dispatchers.IO) {
                     Local.describe(this@MainActivity, bytes) { piece, _ ->
+                        // Nothing is said until the reading has decided this frame is a scene: a
+                        // description spoken over a page of print is the invention he reported.
+                        if (!speechAllowed.get()) return@describe
                         // The first finished sentence goes to his ear while the model is still
                         // writing the rest. Short mode is one sentence, so it stops there.
                         if (streamedSpeech > 0 && !Local.detailed(this@MainActivity)) return@describe
@@ -3403,6 +3455,25 @@ class MainActivity : ComponentActivity() {
                             streamedSpeech++
                         }
                     }
+                }
+                // The decision, made while the model was writing.
+                val read = gateJob?.let { runCatching { it.await() }.getOrNull() }
+                val gatedText = if (mayRead) Sight.gateOf(this, read) else null
+                if (gatedText != null) return answerWithText(read, modelJob)
+                speechAllowed.set(true)
+                if (read != null) frameOcrChars = read.chars
+                Trace.mark(
+                    this,
+                    "describe: beside the model readMs=" + (read?.ms ?: 0) +
+                        " readChars=" + (read?.chars ?: 0) +
+                        " readJunk=" + (read?.junk ?: false),
+                )
+                var rawEnglish = try {
+                    modelJob.await()
+                } catch (failure: Throwable) {
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    Trace.mark(this, "describe: model failed " + failure.javaClass.simpleName)
+                    ""
                 }
                 var modelMs = System.currentTimeMillis() - modelStartedAt
                 // The model sometimes answers with our own instruction. That is a failed frame;
@@ -3495,8 +3566,11 @@ class MainActivity : ComponentActivity() {
                     // This path — the one his «صف ما أمامي» button takes — never went through
                     // Sight, which is why 2.11.58 logged no `sight:` line at all and read no
                     // text. The words in the scene are read here, after the description.
-                    val inScene = Sight.cameraText(this@MainActivity, bytes)
+                    // The same reading the gate used, not a second one on a smaller copy.
+                    val inScene = read?.takeIf { !it.junk && it.chars >= Ocr.MIN_CHARS }?.text
                     if (!inScene.isNullOrBlank()) {
+                        frameOcrChars = read?.chars ?: 0
+                        frameTextSource = "ocr"
                         text = text + "\n" + Sight.CAMERA_TEXT_LABEL + Arabic.cleanArabic(inScene)
                         Trace.event(this@MainActivity, "describe: text in scene chars=" + inScene.length)
                     }
@@ -3655,6 +3729,7 @@ class MainActivity : ComponentActivity() {
                 " faces=" + frameFaces + " sidecar=" + frameSidecarMs + "ms" +
                 (if (frameName.isBlank()) "" else " name=" + frameName + " conf=" + frameConf) +
                 " stage=" + frameStage + (if (frameError.isBlank()) "" else " error=" + frameError) +
+                " ocr_chars=" + frameOcrChars + " text_source=" + frameTextSource +
                 " text=\"" + clip(frameRaw) + "\" english=\"" + clip(frameEnglish) +
                 "\" arabic=\"" + clip(frameArabic) + "\"",
         )
@@ -3742,7 +3817,8 @@ class MainActivity : ComponentActivity() {
                 Trace.event(
                     this@MainActivity,
                     "loop: cycle ms=" + spent + " capture=" + frameCaptureMs + " model=" + frameModelMs +
-                        " translate=" + frameTranslateMs + " chars=" + text.length + " gap=" + gapSec,
+                        " translate=" + frameTranslateMs + " chars=" + text.length + " gap=" + gapSec +
+                        " ocr_chars=" + frameOcrChars + " text_source=" + frameTextSource,
                 )
                 if (spent > FRAME_BUDGET_MS) {
                     Trace.event(
@@ -3960,11 +4036,12 @@ class MainActivity : ComponentActivity() {
             // The best photograph first; if it reads too little, the second is tried before giving up.
             var read: Ocr.Read? = null
             for ((index, bytes) in candidates.withIndex()) {
-                val attempt = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
+                val attempt = withContext(Dispatchers.IO) { Ocr.readPage(this@MainActivity, bytes) }
                 Trace.event(
                     this@MainActivity,
                     "reader: camera try=" + (index + 1) + " chars=" + (attempt?.chars ?: 0) +
-                        " bytes=" + bytes.size,
+                        " letters=" + (attempt?.letters ?: 0) +
+                        " junk=" + (attempt?.junk ?: true) + " bytes=" + bytes.size,
                 )
                 if (read == null || (attempt != null && attempt.chars > (read?.chars ?: 0))) read = attempt
                 if (attempt != null && attempt.chars >= Ocr.MIN_CHARS) {
@@ -4020,9 +4097,11 @@ class MainActivity : ComponentActivity() {
         Speak.say(this, "وجّه الكاميرا نحو الورقة")
         var frames = 0
         var stable = 0
+        var cutStreak = 0
         var goodSince = 0L
-        var gaveUp = false
         var lastState = "none"
+        var lastLineAt = 0L
+        var believed: Guide.State? = null
         try {
             while (true) {
                 delay(150)
@@ -4030,8 +4109,17 @@ class MainActivity : ComponentActivity() {
                 val reading = guideReading
                 if (reading != null) {
                     frames++
-                    val state = Guide.state(reading)
-                    lastState = state.name.lowercase()
+                    val raw = Guide.state(reading)
+                    // A cut is believed only when two frames agree: one frame at the border is a
+                    // shadow, not a page running off the picture.
+                    cutStreak = if (raw == Guide.State.CUT) cutStreak + 1 else 0
+                    val state = if (raw == Guide.State.CUT && cutStreak < Guide.Limits.CUT_FRAMES) null else raw
+                    lastState = if (state == null) "unclear" else state.name.lowercase()
+                    // The numbers behind the state, so the next log can be read without guessing.
+                    if (now - lastLineAt >= 1_000L) {
+                        lastLineAt = now
+                        Trace.mark(this, Guide.line(state ?: Guide.State.SHAKY, frames, reading))
+                    }
                     if (state == Guide.State.GOOD) {
                         stable++
                         if (goodSince == 0L) goodSince = now
@@ -4039,19 +4127,22 @@ class MainActivity : ComponentActivity() {
                         stable = 0
                         goodSince = 0L
                     }
-                    val line = talker.next(state, now)
-                    if (line != null) {
-                        Trace.mark(this, "guide: said=" + line)
-                        Speak.say(this, line)
+                    if (state != null) {
+                        believed = state
+                        val line = talker.next(state, now)
+                        if (line != null) {
+                            Trace.mark(this, "guide: said=" + line)
+                            Speak.say(this, line)
+                        }
                     }
-                    if (state == Guide.State.GOOD && goodSince == now - 0L && stable == 1) {
-                        // A frame that is already good still gets one line, once, so the good
-                        // case is not silent either.
-                        Speak.say(this, "تمام، ثبّت الهاتف")
-                    }
-                    if (state == Guide.State.GOOD && stable >= Guide.Limits.STABLE_FRAMES &&
-                        now - goodSince >= Guide.Limits.SETTLE_MS
-                    ) {
+                    // The shutter is never blocked by a guidance state: a good frame takes it, and
+                    // otherwise the phone takes it anyway once he has aimed for long enough. His
+                    // 2.11.68 log gave up five times out of five with no photograph at all.
+                    val good = state == Guide.State.GOOD &&
+                        stable >= Guide.Limits.STABLE_FRAMES && now - goodSince >= Guide.Limits.SETTLE_MS
+                    val soft = frames >= Guide.Limits.SOFT_FRAMES && now - started >= Guide.Limits.SOFT_SHOOT_MS
+                    if (good || soft) {
+                        Trace.mark(this, "guide: shoot state=" + lastState + " frames=" + frames + " soft=" + soft)
                         break
                     }
                 }
@@ -4059,24 +4150,20 @@ class MainActivity : ComponentActivity() {
                 // guide must not cost him the photograph. Take it the old way.
                 if (frames == 0 && now - started >= 2_500L) {
                     Trace.event(this, "reader: guide frames=0 blind=true")
-                    Trace.event(this, "reader: guide blind, no frames in 2.5s")
                     break
                 }
                 if (!auto && now - started >= 1_500L) break
+                // The deadline always shoots: he gets the best photograph of the frames there were,
+                // never an empty press.
                 if (now - started >= Guide.Limits.GIVE_UP_MS) {
-                    gaveUp = true
+                    Trace.event(this, "reader: guide deadline frames=" + frames + " state=" + lastState)
+                    Speak.say(this, "خذ الصورة")
                     break
                 }
             }
         } finally {
             guideActive = false
         }
-        if (gaveUp) {
-            Trace.event(this, "reader: guide gave up frames=" + frames + " state=" + lastState)
-            Speak.say(this, "ما لقيت ورقة واضحة")
-            return emptyList()
-        }
-        Speak.say(this, "تمام، عم آخذ الصورة")
         val shots = ArrayList<ByteArray>()
         for (index in 0 until Guide.Limits.SHOTS) {
             if (index > 0) delay(Guide.Limits.SHOT_GAP_MS)
@@ -4086,7 +4173,7 @@ class MainActivity : ComponentActivity() {
             if (raw != null && raw.isNotEmpty()) shots.add(raw)
         }
         if (shots.isEmpty()) {
-            Trace.event(this, "reader: guide shots=0 frames=" + frames)
+            Trace.event(this, "reader: guide shots=0 frames=" + frames + " state=" + lastState)
             return emptyList()
         }
         val judged = shots.map { raw -> Triple(raw, Guide.measureJpeg(raw), 0.0) }
@@ -4110,11 +4197,9 @@ class MainActivity : ComponentActivity() {
                 " sharp=" + String.format(java.util.Locale.US, "%.0f", reading?.sharp ?: -1.0) +
                 " ms=" + (System.currentTimeMillis() - started),
         )
-        // The description's upload edge (192 by default) is for a picture sent to a model. A page
-        // read on the phone needs its pixels: shrinking to 192 first made every letter a smudge.
-        return ordered.take(2).mapNotNull { item ->
-            withContext(Dispatchers.IO) { Photo.shrink(item.first, READ_EDGE, 92) }
-        }
+        // The raw photographs, untouched: the reader decodes them itself at the camera's own
+        // resolution, and shrinking here would be a second lossy encode of the letters.
+        return ordered.take(2).map { it.first }
     }
 
     /** Turns a read into a document, keeps it, and starts reading it to him. */
@@ -4159,9 +4244,10 @@ class MainActivity : ComponentActivity() {
                 Speak.say(this, readerStatus)
                 return@withLock
             }
-            val bytes = withContext(Dispatchers.IO) { Photo.shrink(raw, READ_EDGE, 92) }
-            Trace.event(this@MainActivity, "reader: gallery bytes=" + bytes.size + " from=" + raw.size)
-            val read = withContext(Dispatchers.IO) { Ocr.read(this@MainActivity, bytes) }
+            // The gallery picture is read at its own resolution: it is the copy that has the
+            // letters, and a 2400-edge re-encode of it does not.
+            Trace.event(this@MainActivity, "reader: gallery bytes=" + raw.size)
+            val read = withContext(Dispatchers.IO) { Ocr.readPage(this@MainActivity, raw) }
             deliverRead(read, "gallery")
         }
     }

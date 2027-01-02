@@ -58,6 +58,19 @@ object Guide {
         /** "Good" must hold this long before the shutter goes by itself. */
         const val SETTLE_MS = 500L
 
+        /** How much of one border must be paper for the page to be cut off by it. */
+        const val CUT_EDGE = 0.75
+
+        /** Paper, for the border test: brighter than a table, so a bright desk is not a page. */
+        const val CUT_LEVEL = 180
+
+        /** A cut is believed only after this many frames agree. */
+        const val CUT_FRAMES = 2
+
+        /** Frames and time after which the shutter goes even if no state was ever good. */
+        const val SOFT_FRAMES = 3
+        const val SOFT_SHOOT_MS = 6_000L
+
         /** How far off centre the page may sit before the guide says to move the phone. */
         const val MAX_OFFSET = 0.22
 
@@ -85,10 +98,10 @@ object Guide {
     )
 
     fun state(reading: Reading): State = when {
-        reading.cut -> State.CUT
         reading.mean < Limits.DARK_MEAN -> State.DARK
         reading.mean > Limits.BRIGHT_MEAN -> State.BRIGHT
         reading.spread < Limits.MIN_SPREAD -> State.FLAT
+        reading.cut -> State.CUT
         reading.offset < -Limits.MAX_OFFSET -> State.LEFT
         reading.offset > Limits.MAX_OFFSET -> State.RIGHT
         reading.page < Limits.MIN_PAGE -> State.FAR
@@ -136,6 +149,17 @@ object Guide {
         var right = -1
         var top = height
         var bottom = -1
+        // The edge strips, counted as they are scanned: how much of each border is page-bright.
+        val stripRows = maxOf(2, height / 24)
+        val stripColumns = maxOf(2, width / 24)
+        var topEdgeBright = 0
+        var topEdgeSamples = 0
+        var bottomEdgeBright = 0
+        var bottomEdgeSamples = 0
+        var leftEdgeBright = 0
+        var leftEdgeSamples = 0
+        var rightEdgeBright = 0
+        var rightEdgeSamples = 0
         // Every other pixel: a quarter of the work, the same answer for a page-sized question.
         var row = 0
         while (row < height) {
@@ -146,12 +170,30 @@ object Guide {
                 sum += value
                 square += value * value
                 count++
-                if (value >= Limits.PAGE_LEVEL) {
+                val bright = value >= Limits.PAGE_LEVEL
+                val paper = value >= Limits.CUT_LEVEL
+                if (bright) {
                     page++
                     if (column < left) left = column
                     if (column > right) right = column
                     if (row < top) top = row
                     if (row > bottom) bottom = row
+                }
+                if (row < stripRows) {
+                    topEdgeSamples++
+                    if (paper) topEdgeBright++
+                }
+                if (row >= height - stripRows) {
+                    bottomEdgeSamples++
+                    if (paper) bottomEdgeBright++
+                }
+                if (column < stripColumns) {
+                    leftEdgeSamples++
+                    if (paper) leftEdgeBright++
+                }
+                if (column >= width - stripColumns) {
+                    rightEdgeSamples++
+                    if (paper) rightEdgeBright++
                 }
                 column += 2
             }
@@ -189,9 +231,18 @@ object Guide {
         val offset = if (right > left && width > 1) {
             (((left + right) / 2.0) - (width / 2.0)) / (width / 2.0)
         } else 0.0
-        val cut = page > 0 && (
-            left <= 2 || right >= width - 3 || top <= 2 || bottom >= height - 3
-            )
+        // A page is cut off when the paper itself runs off the edge: a real run of page-bright
+        // pixels along that whole border, on a frame that is mostly page. The first version tested
+        // the box around every bright pixel, so a bright desk, a window or a shadow at the border
+        // made the box the whole frame and the state was `cut` on every single frame.
+        fun share(bright: Int, samples: Int): Double = if (samples == 0) 0.0 else bright.toDouble() / samples
+        val cut = pageFraction >= Limits.MIN_PAGE &&
+            (
+                share(topEdgeBright, topEdgeSamples) >= Limits.CUT_EDGE ||
+                    share(bottomEdgeBright, bottomEdgeSamples) >= Limits.CUT_EDGE ||
+                    share(leftEdgeBright, leftEdgeSamples) >= Limits.CUT_EDGE ||
+                    share(rightEdgeBright, rightEdgeSamples) >= Limits.CUT_EDGE
+                )
         return Reading(
             mean, spread, pageFraction, tilt, shake,
             sharpness(y, width, height, rowStride, pixelStride), offset, cut,
@@ -309,7 +360,9 @@ object Guide {
             val phrase = phrase(state) ?: return null
             if (lines >= Limits.MAX_LINES) return null
             if (lastAt != 0L && now - lastAt < Limits.LINE_GAP_MS) return null
-            if (phrase == lastPhrase && now - lastPhraseAt < Limits.REPEAT_GAP_MS) return null
+            // The same sentence never comes twice in a row: his 2.11.68 log had one 25-character
+            // line four times in twenty seconds, which he heard as the phone repeating itself.
+            if (phrase == lastPhrase) return null
             lastAt = now
             lastPhrase = phrase
             lastPhraseAt = now
@@ -317,6 +370,18 @@ object Guide {
             return phrase
         }
     }
+
+    /** The measures of one frame as one line: the numbers the last log could not show. */
+    fun line(state: State, frames: Int, reading: Reading): String = "guide: state=" +
+        state.name.lowercase() + " frames=" + frames +
+        " mean=" + whole(reading.mean) + " spread=" + whole(reading.spread) +
+        " page=" + two(reading.page) + " tilt=" + one(reading.tilt) +
+        " sharp=" + whole(reading.sharp) + " shake=" + one(reading.shake) +
+        " offset=" + two(reading.offset) + " cut=" + reading.cut
+
+    private fun whole(value: Double): String = String.format(java.util.Locale.US, "%.0f", value)
+    private fun one(value: Double): String = String.format(java.util.Locale.US, "%.1f", value)
+    private fun two(value: Double): String = String.format(java.util.Locale.US, "%.2f", value)
 
     /** Whether a photograph is worth reading at all: the gates, before any ranking. */
     fun passes(reading: Reading): Boolean =
