@@ -460,21 +460,26 @@ object Arabic {
         var working = text.trim()
         if (working.isEmpty()) return ""
         val enders = charArrayOf('.', '؟', '!', '۔')
-        if (working.last() in enders) return working
-        // A sentence end in the last part of the text is the best cut there is.
+        // The last word is checked even when a full stop is already there: his log had
+        // «… وخلفهم، يوجد م.» — the model stopped inside a word and something after it added the
+        // stop, so an "ends with a full stop, leave it" rule let the fragment through.
+        var guard = 0
+        while (guard++ < 4) {
+            val bare = working.trimEnd(*enders, '،', ',', ' ')
+            val cut = bare.lastIndexOf(' ')
+            if (cut <= 0) break
+            val last = bare.substring(cut + 1).trim('،', '.', ' ', '؟', '!', '؛', ':')
+            if (last.length >= 3) break
+            working = bare.substring(0, cut).trimEnd('،', ',', ' ')
+        }
+        working = working.trimEnd('،', ',', ' ', '-', ':', '؛', '.')
+        if (working.isEmpty()) return ""
+        // A sentence end near the end of the text is a better cut than the word boundary.
         val lastEnd = working.indexOfLast { it in enders }
         if (lastEnd >= 0 && lastEnd >= (working.length * 6) / 10) {
             return working.substring(0, lastEnd + 1).trim()
         }
-        working = working.trimEnd('،', ',', ' ', '-', ':', '؛')
-        // Drop a trailing fragment: anything under three letters is a cut word, not a word.
-        val cut = working.lastIndexOf(' ')
-        if (cut > 0) {
-            val last = working.substring(cut + 1).trim('،', '.', ' ', '؟', '!')
-            if (last.length < 3) working = working.substring(0, cut).trimEnd('،', ',', ' ')
-        }
-        if (working.isEmpty()) return ""
-        return working.trimEnd('،', ',', ' ') + "."
+        return working + "."
     }
 
     fun firstSentence(text: String): String {

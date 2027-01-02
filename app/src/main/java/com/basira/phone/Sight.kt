@@ -303,20 +303,25 @@ object Sight {
             readText = cameraText(context, jpeg, allowText = allowText, continuous = continuous)
             sparse = false
         }
-        // The caller that speaks as it goes gets the description, not the text: the text is read
-        // after it, and a streamed sentence cannot be followed by a rewrite.
-        // The same rule as the button path: a person who is not in the frame is not described.
+        // The face detector the app already runs is the guard: no face in the frame means the
+        // description may not talk about people. A face that is there leaves it untouched.
         var said = text
         if (!screen) {
-            val people = withContext(Dispatchers.IO) { People.count(context, jpeg) }
-            val fixed = PeopleText.strip(said, if (people < 0) 1 else people)
-            Trace.event(
-                context,
-                "sight: people=" + people + " model_said_people=" + fixed.saidPeople +
-                    " stripped=" + fixed.stripped + " continuous=" + continuous,
-            )
-            if (fixed.added) said = fixed.text
+            val faces = runCatching { withContext(Dispatchers.IO) { Vision.analyse(context, jpeg) } }
+                .getOrNull()?.faces?.size
+            if (faces != null) {
+                val guarded = PeopleText.strip(said, if (faces > 0) 1 else 0)
+                Trace.event(
+                    context,
+                    "sight: faces=" + faces + " model_said_people=" + guarded.saidPeople +
+                        " stripped=" + guarded.stripped + " added=" + guarded.added +
+                        " continuous=" + continuous,
+                )
+                if (guarded.added) said = guarded.text
+            }
         }
+        // The caller that speaks as it goes gets the description, not the text: the text is read
+        // after it, and a streamed sentence cannot be followed by a rewrite.
         onAnswer?.invoke(if (screen) (readText ?: text) else said, screen && readText != null)
         // Which half came from which engine, in numbers: the sentence from the model, the words
         // from the OCR. A line that merges them cannot answer "who said this" later.

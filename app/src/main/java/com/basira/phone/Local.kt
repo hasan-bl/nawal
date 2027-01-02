@@ -195,8 +195,12 @@ object Local {
     const val PROMPT_QUESTION = "\u0623\u0646\u062a \u062a\u0635\u0641 \u0635\u0648\u0631\u0629 \u0644\u0631\u062c\u0644 \u0623\u0639\u0645\u0649. \u0633\u0624\u0627\u0644\u0647: "
     // Detailed is capped on purpose: a small model invents more the longer it talks, so this asks
     // for two short sentences and nothing else.
-    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث: " +
-        "ما أمامك، والأشخاص والأشياء، والمكان."
+    // His verdict on 2.11.61: the builds before 2.11.59 described well, and the only fault then was
+    // text, which now belongs to the OCR. This is that instruction, brought back word for word, with
+    // the budget kept at 96 and the trim kept. The person guard, not the wording, is what keeps the
+    // invented people out.
+    const val PROMPT_DETAILED = "أجب بالعربية فقط. صف ما في الصورة في جملتين، واذكر الجهة. " +
+        "لا تخمّن، ولا تذكر أشخاصاً إلا إذا كانوا ظاهرين بوضوح. إن لم تكن الصورة واضحة قل: ما أشوف شي واضح."
 
     /** The second question, when the first answer was a refusal or our own instruction echoed. */
     const val PROMPT_RETRY_FULL = "أجب بالعربية فقط. صف المشهد في جملتين أو ثلاث: ما أمامك، " +

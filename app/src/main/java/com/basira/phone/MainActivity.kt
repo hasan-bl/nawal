@@ -3212,7 +3212,20 @@ class MainActivity : ComponentActivity() {
                 Vision.analyse(this@MainActivity, raw)
             }
         } else null
-        val answer = answer(bytes)
+        var answer = answer(bytes)
+        // The face detector already runs on this frame and already logs `faces=`. It is the guard:
+        // if it found no face and the description talks about people, those clauses go. With the
+        // detector off there is no evidence either way, so nothing is removed.
+        val faces = faceJob?.let { runCatching { it.await() }.getOrNull()?.faces?.size }
+        if (answer.isNotBlank() && faces != null) {
+            val guarded = PeopleText.strip(answer, if (faces > 0) 1 else 0)
+            Trace.event(
+                this,
+                "sight: faces=" + faces + " model_said_people=" + guarded.saidPeople +
+                    " stripped=" + guarded.stripped + " added=" + guarded.added,
+            )
+            if (guarded.added) answer = guarded.text
+        }
         if (answer.isBlank()) {
             faceJob?.cancel()
             status = "لم يصل وصف"
@@ -3512,17 +3525,7 @@ class MainActivity : ComponentActivity() {
             spoken = status
             return ""
         }
-        // The last thing before he hears it: what the frame really contains of people. The
-        // detector answers, the app removes what cannot be true, and the line is logged whether
-        // it strips anything or not — a gate with no trace cost us a whole build.
-        val people = withContext(Dispatchers.IO) { People.count(this@MainActivity, bytes) }
-        val fixed = PeopleText.strip(Arabic.cutTail(finalText), if (people < 0) 1 else people)
-        Trace.event(
-            this@MainActivity,
-            "sight: people=" + people + " model_said_people=" + fixed.saidPeople +
-                " stripped=" + fixed.stripped + " added=" + fixed.added,
-        )
-        return fixed.text
+        return Arabic.cutTail(finalText)
     }
 
     /**
