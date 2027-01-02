@@ -3931,7 +3931,10 @@ class MainActivity : ComponentActivity() {
                 permission.launch(Manifest.permission.CAMERA)
                 return@withLock
             }
-            if (capture == null && !openCameraAndWait()) {
+            // Bound every time, not reused: his log had `reader: guide blind, no frames in 2.5s`
+            // on every press, because the camera was still open from an earlier description and
+            // the analysis that feeds the guide was never attached for this one.
+            if (!openCameraAndWait()) {
                 Trace.event(this, "reader: camera open failed")
                 status = "ما قدرت أفتح الكاميرا. جرّب «اختر صورة من المعرض»."
                 spoken = status
@@ -4012,6 +4015,9 @@ class MainActivity : ComponentActivity() {
         guideActive = true
         val talker = Guide.Talker()
         val auto = GuideAuto.on(this)
+        // Never start with silence: he is aiming, and the first thing he hears should tell him
+        // what to do.
+        Speak.say(this, "وجّه الكاميرا نحو الورقة")
         var frames = 0
         var stable = 0
         var goodSince = 0L
@@ -4038,6 +4044,11 @@ class MainActivity : ComponentActivity() {
                         Trace.mark(this, "guide: said=" + line)
                         Speak.say(this, line)
                     }
+                    if (state == Guide.State.GOOD && goodSince == now - 0L && stable == 1) {
+                        // A frame that is already good still gets one line, once, so the good
+                        // case is not silent either.
+                        Speak.say(this, "تمام، ثبّت الهاتف")
+                    }
                     if (state == Guide.State.GOOD && stable >= Guide.Limits.STABLE_FRAMES &&
                         now - goodSince >= Guide.Limits.SETTLE_MS
                     ) {
@@ -4047,6 +4058,7 @@ class MainActivity : ComponentActivity() {
                 // No frames at all means the analysis never bound: the guide is blind, and a blind
                 // guide must not cost him the photograph. Take it the old way.
                 if (frames == 0 && now - started >= 2_500L) {
+                    Trace.event(this, "reader: guide frames=0 blind=true")
                     Trace.event(this, "reader: guide blind, no frames in 2.5s")
                     break
                 }

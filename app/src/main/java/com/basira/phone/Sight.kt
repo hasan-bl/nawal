@@ -23,22 +23,46 @@ object Sight {
      * wording we tried, while the OCR read the same frames correctly. So the model is never asked
      * about those frames at all. Logged on every frame, so his device shows the decision working.
      */
-    suspend fun textGate(context: Context, jpeg: ByteArray, continuous: Boolean = false): String? {
-        val mode = Ocr.mode(context)
-        // The reading gets the full frame, not the 512 copy the model is given: real photographs
-        // of print are unreadable at 512, measured in our own harness.
-        val forReading = Frame.forReading(jpeg)
-        val read = if (mode == Ocr.MODEL) {
-            null
-        } else {
-            runCatching { withContext(Dispatchers.IO) { Ocr.read(context, forReading) } }.getOrNull()
+    suspend fun textGate(context: Context, jpeg: ByteArray, continuous: Boolean = false): String? =
+        gateOf(context, readFrame(context, jpeg), continuous)
+
+    /**
+     * One reading of the frame, with no model anywhere.
+     *
+     * The gate and the "text in the picture" line both come from this one read now: asking the
+     * engine twice on the same press cost another second and a half and read a smaller copy.
+     */
+    suspend fun readFrame(context: Context, jpeg: ByteArray): Ocr.Read? {
+        if (Ocr.mode(context) == Ocr.MODEL) return null
+        return runCatching { withContext(Dispatchers.IO) { Ocr.read(context, jpeg) } }.getOrNull()
+    }
+
+    /**
+     * The gate's decision on a reading that already happened: no engine, no frame, just the rule.
+     *
+     * A read made of marks is not writing: it is the engine guessing at noise, and it must not
+     * reach him as «نص مكتوب».
+     */
+    fun gateOf(context: Context, read: Ocr.Read?, continuous: Boolean = false): String? {
+        if (read != null && read.junk) {
+            Trace.event(
+                context,
+                "sight: junk read dropped chars=" + read.chars + " letters=" + read.letters +
+                    " share=" + String.format(java.util.Locale.US, "%.2f", read.share),
+            )
         }
-        val decision = TextGate.decide(mode, read != null, read?.chars ?: 0, read?.coverage ?: 0.0)
+        val usable = read?.takeIf { !it.junk }
+        val decision = TextGate.decide(
+            Ocr.mode(context),
+            usable != null,
+            usable?.chars ?: 0,
+            usable?.coverage ?: 0.0,
+        )
         Trace.event(
             context,
-            TextGate.line(decision, read?.coverage ?: 0.0, read?.chars ?: 0, read?.ms ?: 0, continuous),
+            TextGate.line(decision, usable?.coverage ?: 0.0, usable?.chars ?: 0, usable?.ms ?: 0, continuous),
         )
-        return if (decision.isText) read?.text else null
+        return if (decision.isText) usable?.text else null
     }
 
     /** What he hears for a text frame: that it is writing, then the writing itself. */

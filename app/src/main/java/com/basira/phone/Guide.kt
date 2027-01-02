@@ -58,6 +58,9 @@ object Guide {
         /** "Good" must hold this long before the shutter goes by itself. */
         const val SETTLE_MS = 500L
 
+        /** How far off centre the page may sit before the guide says to move the phone. */
+        const val MAX_OFFSET = 0.22
+
         /** No good page in this long: say so once and stop looking. */
         const val GIVE_UP_MS = 20_000L
 
@@ -65,7 +68,7 @@ object Guide {
         const val SHOT_GAP_MS = 700L
     }
 
-    enum class State { DARK, BRIGHT, FLAT, FAR, CLOSE, TILTED, SHAKY, GOOD }
+    enum class State { DARK, BRIGHT, FLAT, FAR, CLOSE, TILTED, SHAKY, GOOD, CUT, LEFT, RIGHT }
 
     /** What one frame says about itself. Brightness is 0..255, tilt in degrees, shake in levels. */
     data class Reading(
@@ -75,12 +78,19 @@ object Guide {
         val tilt: Double,
         val shake: Double,
         val sharp: Double,
+        /** Where the page sits across the frame: -1 hard left, 0 centre, +1 hard right. */
+        val offset: Double = 0.0,
+        /** True when the page runs into the edge of the frame, so part of it is cut off. */
+        val cut: Boolean = false,
     )
 
     fun state(reading: Reading): State = when {
+        reading.cut -> State.CUT
         reading.mean < Limits.DARK_MEAN -> State.DARK
         reading.mean > Limits.BRIGHT_MEAN -> State.BRIGHT
         reading.spread < Limits.MIN_SPREAD -> State.FLAT
+        reading.offset < -Limits.MAX_OFFSET -> State.LEFT
+        reading.offset > Limits.MAX_OFFSET -> State.RIGHT
         reading.page < Limits.MIN_PAGE -> State.FAR
         reading.page > Limits.MAX_PAGE -> State.CLOSE
         abs(reading.tilt) > Limits.MAX_TILT -> State.TILTED
@@ -90,6 +100,9 @@ object Guide {
 
     /** One short line in his own dialect, or nothing at all. */
     fun phrase(state: State): String? = when (state) {
+        State.CUT -> "الصفحة مو كاملة، بعّد شوي"
+        State.LEFT -> "حرّك الهاتف لليمين شوي"
+        State.RIGHT -> "حرّك الهاتف لليسار شوي"
         State.DARK -> "الضو قليل، قرّب من الضو"
         State.BRIGHT -> "في ضو قوي، ميل الهاتف شوي"
         State.FLAT -> "الصفحة مو واضحة، قرّب شوي"
@@ -171,7 +184,18 @@ object Guide {
             shake = moved.toDouble() / thumb.size
         }
 
-        return Reading(mean, spread, pageFraction, tilt, shake, sharpness(y, width, height, rowStride, pixelStride)) to thumb
+        // Where the page sits, and whether it is cut off by the frame. Both come from the same
+        // box the page measure already found: no extra pass, no new model.
+        val offset = if (right > left && width > 1) {
+            (((left + right) / 2.0) - (width / 2.0)) / (width / 2.0)
+        } else 0.0
+        val cut = page > 0 && (
+            left <= 2 || right >= width - 3 || top <= 2 || bottom >= height - 3
+            )
+        return Reading(
+            mean, spread, pageFraction, tilt, shake,
+            sharpness(y, width, height, rowStride, pixelStride), offset, cut,
+        ) to thumb
     }
 
     /** The same measures from a photograph: decoded small, then read like a frame. */

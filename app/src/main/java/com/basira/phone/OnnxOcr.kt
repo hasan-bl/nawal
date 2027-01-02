@@ -73,8 +73,8 @@ object OnnxOcr {
             val environment = env ?: OrtEnvironment.getEnvironment().also { env = it }
             val detName = if (wantFast) DET_FAST_ASSET else DET_ASSET
             val recName = if (wantFast) REC_FAST_ASSET else REC_ASSET
-            det = environment.createSession(assetBytes(context, detName), OrtSession.SessionOptions())
-            rec = environment.createSession(assetBytes(context, recName), OrtSession.SessionOptions())
+            det = environment.createSession(assetBytes(context, detName), options())
+            rec = environment.createSession(assetBytes(context, recName), options())
             fast = wantFast
             Trace.event(context, "ocr: nano ready fast=" + wantFast + " det=" + assetSize(context, detName) + " rec=" + assetSize(context, recName))
             true
@@ -82,6 +82,17 @@ object OnnxOcr {
             Trace.event(context, "ocr: nano load failed " + failure.javaClass.simpleName + ": " + (failure.message ?: "").take(80))
             false
         }
+    }
+
+    /**
+     * Four threads, not every core.
+     *
+     * The reading runs beside the description on the single shot now: on his eight cores the model
+     * keeps four and the reader keeps four, so neither waits for the other to finish.
+     */
+    private fun options(): OrtSession.SessionOptions = OrtSession.SessionOptions().apply {
+        setIntraOpNumThreads(4)
+        setInterOpNumThreads(1)
     }
 
     private fun assetBytes(context: Context, name: String): ByteArray =
